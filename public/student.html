@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Join room</title></head>
+<body>
+  <p id="status-message">Loading…</p>
+
+  <form id="join-form" hidden>
+    <label>Your name <input id="name-input" required maxlength="40" autocomplete="off"></label>
+    <button>Join</button>
+  </form>
+
+  <p id="error-message" role="alert"></p>
+
+  <script>
+    const statusMessage = document.getElementById('status-message');
+    const joinForm = document.getElementById('join-form');
+    const nameInput = document.getElementById('name-input');
+    const errorMessage = document.getElementById('error-message');
+
+    const pathParts = location.pathname.split('/');
+    const roomCode = pathParts[pathParts.length - 1].toUpperCase();
+    const tokenKey = 'studentToken:' + roomCode;
+
+    function showJoined(student) {
+      joinForm.hidden = true;
+      statusMessage.textContent = 'Joined room ' + roomCode + ' as ' + student.name;
+    }
+
+    async function tryRejoin() {
+      const savedToken = localStorage.getItem(tokenKey);
+      if (!savedToken) {
+        return false;
+      }
+
+      const response = await fetch('/api/rooms/' + roomCode + '/me', {
+        headers: { authorization: 'Bearer ' + savedToken },
+      });
+      if (!response.ok) {
+        localStorage.removeItem(tokenKey);
+        return false;
+      }
+
+      const student = await response.json();
+      showJoined(student);
+      return true;
+    }
+
+    async function start() {
+      const rejoined = await tryRejoin();
+      if (rejoined) {
+        return;
+      }
+
+      const response = await fetch('/api/rooms/' + roomCode);
+      if (!response.ok) {
+        statusMessage.textContent = 'Room ' + roomCode + ' not found. Check the code with your teacher.';
+        return;
+      }
+
+      statusMessage.textContent = 'Join room ' + roomCode;
+      joinForm.hidden = false;
+      nameInput.focus();
+    }
+
+    joinForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      errorMessage.textContent = '';
+
+      const response = await fetch('/api/rooms/' + roomCode + '/join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: nameInput.value }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        errorMessage.textContent = data.error;
+        return;
+      }
+
+      localStorage.setItem(tokenKey, data.studentToken);
+      showJoined(data);
+    });
+
+    start();
+  </script>
+</body>
+</html>
