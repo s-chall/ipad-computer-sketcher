@@ -366,6 +366,25 @@
     clearButton.addEventListener('click', clearMyWriting);
     clearWritingButton.addEventListener('click', clearMyWriting);
 
+    let myUploadedPdf = null;
+
+    async function getPdfBytes(version) {
+      if (myUploadedPdf !== null) {
+        const bytes = myUploadedPdf.slice(0);
+        myUploadedPdf = null;
+        return { version: version, bytes: bytes };
+      }
+      const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
+        headers: { authorization: 'Bearer ' + localStorage.getItem('teacherToken:' + currentRoomCode) },
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const downloadedVersion = Number(response.headers.get('x-pdf-version'));
+      const bytes = await response.arrayBuffer();
+      return { version: downloadedVersion, bytes: bytes };
+    }
+
     async function loadPdf(version) {
       if (version <= latestPdfVersion) {
         return;
@@ -374,15 +393,13 @@
       showInvitePanel();
 
       try {
-        const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
-          headers: { authorization: 'Bearer ' + localStorage.getItem('teacherToken:' + currentRoomCode) },
-        });
-        if (!response.ok) {
+        const pdf = await getPdfBytes(version);
+        if (pdf === null) {
           showMessage("Can't open this PDF", 'It may be damaged or have a password.', 'Choose PDF');
           return;
         }
-        const downloadedVersion = Number(response.headers.get('x-pdf-version'));
-        const pdfBytes = await response.arrayBuffer();
+        const downloadedVersion = pdf.version;
+        const pdfBytes = pdf.bytes;
         if (downloadedVersion < latestPdfVersion) {
           return;
         }
@@ -921,6 +938,11 @@
       return 'Upload failed. Check your connection.';
     }
 
+    async function packPdf(fileBytes) {
+      const packedStream = new Blob([fileBytes]).stream().pipeThrough(new CompressionStream('gzip'));
+      return new Response(packedStream).arrayBuffer();
+    }
+
     async function uploadPdf(file) {
       if (file.size > MAX_PDF_SIZE) {
         showUploadError('Must be under 25 MB');
@@ -930,14 +952,27 @@
       setUploading(true);
       try {
         const teacherToken = localStorage.getItem('teacherToken:' + currentRoomCode);
+        const fileBytes = await file.arrayBuffer();
+        const headers = {
+          authorization: 'Bearer ' + teacherToken,
+          'content-type': 'application/pdf',
+        };
+        let body = fileBytes;
+        const packedBytes = await packPdf(fileBytes);
+        if (packedBytes.byteLength < fileBytes.byteLength * 0.95) {
+          body = packedBytes;
+          headers['x-pdf-packing'] = 'gzip';
+        }
+
+        myUploadedPdf = fileBytes;
         const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
           method: 'POST',
-          headers: {
-            authorization: 'Bearer ' + teacherToken,
-            'content-type': 'application/pdf',
-          },
-          body: file,
+          headers: headers,
+          body: body,
         });
+        if (!response.ok) {
+          myUploadedPdf = null;
+        }
         if (response.ok) {
           uploadMessage.textContent = 'Up to 25 MB';
           uploadStrip.hidden = true;
@@ -947,6 +982,7 @@
           showUploadError(describeUploadError(response.status));
         }
       } catch (error) {
+        myUploadedPdf = null;
         showUploadError('Upload failed. Check your connection.');
       }
       setUploading(false);

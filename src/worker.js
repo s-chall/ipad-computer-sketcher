@@ -6,7 +6,19 @@ const CODE_LENGTH = 6;
 const MAX_CODE_TRIES = 10;
 
 function addSafetyHeaders(response) {
-  const safeResponse = new Response(response.body, response);
+  const headers = new Headers(response.headers);
+  let encodeBody = 'automatic';
+  if (headers.get('x-pdf-packing') === 'gzip') {
+    headers.delete('x-pdf-packing');
+    headers.set('content-encoding', 'gzip');
+    encodeBody = 'manual';
+  }
+  const safeResponse = new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: headers,
+    encodeBody: encodeBody,
+  });
   safeResponse.headers.set('x-content-type-options', 'nosniff');
   safeResponse.headers.set('referrer-policy', 'no-referrer');
   safeResponse.headers.set('content-security-policy', "frame-ancestors 'none'");

@@ -81,6 +81,28 @@ function looksLikePdf(fileBytes) {
   return false;
 }
 
+async function checkPackedPdf(packedBytes) {
+  const unpackedStream = new Blob([packedBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const reader = unpackedStream.getReader();
+  const start = new Uint8Array(1024);
+  let size = 0;
+  while (true) {
+    const part = await reader.read();
+    if (part.done) {
+      break;
+    }
+    if (size < start.length) {
+      start.set(part.value.subarray(0, start.length - size), size);
+    }
+    size = size + part.value.length;
+    if (size > MAX_PDF_SIZE) {
+      await reader.cancel();
+      break;
+    }
+  }
+  return { size: size, start: start.subarray(0, Math.min(size, start.length)) };
+}
+
 async function readJsonBody(request) {
   const text = await request.text();
   if (text.length > MAX_BODY_SIZE) {
@@ -118,6 +140,7 @@ export class Room extends DurableObject {
     this.inkLayerPoints = new Map();
     this.inkPointCount = 0;
     this.pdf = null;
+    this.pdfIsPacked = false;
     this.connections = new Set();
     this.saveTimer = null;
     this.requestCounts = new Map();
@@ -954,18 +977,35 @@ export class Room extends DurableObject {
       return sendJson(413, tooLargeMessage);
     }
 
-    const fileBytes = new Uint8Array(await request.arrayBuffer());
-    if (fileBytes.length > MAX_PDF_SIZE) {
+    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    if (bodyBytes.length > MAX_PDF_SIZE) {
       return sendJson(413, tooLargeMessage);
     }
-    if (!looksLikePdf(fileBytes)) {
+
+    const isPacked = request.headers.get('x-pdf-packing') === 'gzip';
+    let pdfSize = bodyBytes.length;
+    let pdfStart = bodyBytes;
+    if (isPacked) {
+      try {
+        const unpacked = await checkPackedPdf(bodyBytes);
+        pdfSize = unpacked.size;
+        pdfStart = unpacked.start;
+      } catch (error) {
+        return sendJson(400, { error: 'That file is not a PDF' });
+      }
+    }
+    if (pdfSize > MAX_PDF_SIZE) {
+      return sendJson(413, tooLargeMessage);
+    }
+    if (!looksLikePdf(pdfStart)) {
       return sendJson(400, { error: 'That file is not a PDF' });
     }
 
-    this.pdf = fileBytes;
+    this.pdf = bodyBytes;
+    this.pdfIsPacked = isPacked;
     this.forgetRoomInk();
     this.room.pdfVersion = this.room.pdfVersion + 1;
-    this.room.pdfSize = fileBytes.length;
+    this.room.pdfSize = pdfSize;
     this.room.lastActive = Date.now();
     this.room.teacherPosition = { page: 1, offset: 0 };
     const hadSpotlight = this.room.spotlight !== null;
@@ -993,13 +1033,16 @@ export class Room extends DurableObject {
       return sendJson(404, { error: 'No PDF uploaded yet' });
     }
 
-    return new Response(this.pdf, {
-      headers: {
-        'content-type': 'application/pdf',
-        'cache-control': 'private, no-store',
-        'x-pdf-version': String(this.room.pdfVersion),
-      },
-    });
+    const headers = {
+      'content-type': 'application/pdf',
+      'cache-control': 'private, no-store',
+      'x-pdf-version': String(this.room.pdfVersion),
+    };
+    if (!this.pdfIsPacked) {
+      return new Response(this.pdf, { headers: headers });
+    }
+    headers['x-pdf-packing'] = 'gzip';
+    return new Response(this.pdf, { headers: headers });
   }
 
   async fetch(request) {

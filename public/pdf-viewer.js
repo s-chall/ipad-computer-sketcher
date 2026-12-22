@@ -118,12 +118,18 @@ export async function showPdf(container, pdfBytes) {
     return;
   }
 
+  const pagePromises = [];
+  for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber++) {
+    pagePromises.push(pdfDocument.getPage(pageNumber));
+  }
+  const allPages = await Promise.all(pagePromises);
+  if (thisLoad !== loadNumber) {
+    return;
+  }
+
   const pages = new Map();
   for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber++) {
-    const page = await pdfDocument.getPage(pageNumber);
-    if (thisLoad !== loadNumber) {
-      return;
-    }
+    const page = allPages[pageNumber - 1];
     const size = page.getViewport({ scale: 1 });
     const pageBox = makePageBox(pageNumber, size.width, size.height);
     container.appendChild(pageBox);
