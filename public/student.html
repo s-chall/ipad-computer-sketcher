@@ -235,9 +235,9 @@
 
     function getSocketUrl() {
       if (location.protocol === 'https:') {
-        return 'wss://' + location.host + '/ws';
+        return 'wss://' + location.host + '/ws?room=' + roomCode;
       }
-      return 'ws://' + location.host + '/ws';
+      return 'ws://' + location.host + '/ws?room=' + roomCode;
     }
 
     let latestPdfVersion = 0;

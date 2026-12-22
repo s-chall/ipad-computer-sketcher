@@ -1,5 +1,4 @@
 node_modules
-uploads
 .env
 .env.*
 *.pem
@@ -7,3 +6,6 @@ uploads
 *.log
 .DS_Store
 .claude
+public/vendor
+.wrangler
+.dev.vars*

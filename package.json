@@ -2,14 +2,18 @@
   "name": "ipad-computer-sketcher",
   "private": true,
   "scripts": {
-    "start": "node server.js"
+    "copy-pdfjs": "rm -rf public/vendor && mkdir -p public/vendor/pdfjs/build && cp node_modules/pdfjs-dist/legacy/build/pdf.mjs node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs public/vendor/pdfjs/build/ && cp -R node_modules/pdfjs-dist/cmaps node_modules/pdfjs-dist/standard_fonts node_modules/pdfjs-dist/wasm node_modules/pdfjs-dist/iccs public/vendor/pdfjs/",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
     "pdfjs-dist": "^6.5.438",
-    "qrcode": "^1.5.4",
-    "ws": "^8.23.4"
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
   }
 }

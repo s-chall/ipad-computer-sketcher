@@ -290,8 +290,14 @@ input[type='checkbox'] {
 }
 
 .error-card {
-  max-width: 520px;
-  margin: 40px auto;
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 48px);
+  margin: 0;
+  z-index: 20;
 }
 
 .start-screen {

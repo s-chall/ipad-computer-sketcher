@@ -685,16 +685,16 @@
       showStudentList();
     }
 
-    function getSocketUrl() {
+    function getSocketUrl(code) {
       if (location.protocol === 'https:') {
-        return 'wss://' + location.host + '/ws';
+        return 'wss://' + location.host + '/ws?room=' + code;
       }
-      return 'ws://' + location.host + '/ws';
+      return 'ws://' + location.host + '/ws?room=' + code;
     }
 
     function connect(code) {
       const teacherToken = localStorage.getItem('teacherToken:' + code);
-      const socket = new WebSocket(getSocketUrl());
+      const socket = new WebSocket(getSocketUrl(code));
       currentSocket = socket;
 
       socket.addEventListener('open', () => {
