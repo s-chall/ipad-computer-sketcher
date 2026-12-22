@@ -35,6 +35,10 @@ test('student joins, rejoins with token, duplicates rejected', async (t) => {
   const page = await fetch(base + '/j/' + room.code);
   assert.strictEqual(page.headers.get('content-type'), 'text/html');
 
+  const codePage = await fetch(base + '/join');
+  assert.strictEqual(codePage.status, 200);
+  assert.strictEqual(codePage.headers.get('content-type'), 'text/html');
+
   const joinResponse = await join(room.code, JSON.stringify({ name: ' Ada ' }));
   assert.strictEqual(joinResponse.status, 201);
   const ada = await joinResponse.json();

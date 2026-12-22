@@ -33,7 +33,11 @@ const CONTENT_TYPES = {
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
   '.wasm': 'application/wasm',
+  '.css': 'text/css',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
 };
+const FONTS_DIR = path.join(__dirname, 'public', 'fonts');
 
 const ONE_MINUTE = 60 * 1000;
 const ONE_HOUR = 60 * ONE_MINUTE;
@@ -251,6 +255,18 @@ function handlePdfjsFile(res, pathname) {
   const filePath = path.join(folder, fileName);
   sendFile(res, filePath, {
     'content-type': getContentType(filePath),
+    'cache-control': 'public, max-age=86400',
+  });
+}
+
+function handleFontFile(res, pathname) {
+  const fileName = pathname.slice('/fonts/'.length);
+  const isSafeFontName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.woff2?$/.test(fileName);
+  if (!isSafeFontName) {
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+  sendFile(res, path.join(FONTS_DIR, fileName), {
+    'content-type': CONTENT_TYPES[path.extname(fileName)],
     'cache-control': 'public, max-age=86400',
   });
 }
@@ -584,6 +600,9 @@ async function handleRequest(req, res) {
   if (method === 'GET' && /^\/j\/[A-Za-z0-9]+$/.test(pathname)) {
     return sendPublicFile(res, 'student.html');
   }
+  if (method === 'GET' && pathname === '/join') {
+    return sendPublicFile(res, 'student.html');
+  }
   if (method === 'GET' && pathname === '/pdf-viewer.js') {
     return sendPublicFile(res, 'pdf-viewer.js');
   }
@@ -592,6 +611,12 @@ async function handleRequest(req, res) {
   }
   if (method === 'GET' && pathname === '/class-grid.js') {
     return sendPublicFile(res, 'class-grid.js');
+  }
+  if (method === 'GET' && pathname === '/app.css') {
+    return sendPublicFile(res, 'app.css');
+  }
+  if (method === 'GET' && pathname.startsWith('/fonts/')) {
+    return handleFontFile(res, pathname);
   }
   if (method === 'GET' && pathname.startsWith('/vendor/pdfjs/')) {
     return handlePdfjsFile(res, pathname);
@@ -1009,6 +1034,44 @@ function handleClear(connection, message) {
   sendInkMessage(connection, { type: 'clear', layer: layerId });
 }
 
+function findStudentToken(room, studentId) {
+  for (const [token, student] of room.students) {
+    if (student.id === studentId) {
+      return token;
+    }
+  }
+  return null;
+}
+
+function removeStudent(room, studentId) {
+  const token = findStudentToken(room, studentId);
+  if (token === null) {
+    return;
+  }
+  room.students.delete(token);
+  room.lastActive = Date.now();
+
+  if (room.ink.has(studentId)) {
+    changePointCounts(room, studentId, -getLayerPointCount(room, studentId));
+    room.ink.delete(studentId);
+    room.inkLayerPoints.delete(studentId);
+    sendToTeachers(room, { type: 'clear', layer: studentId });
+  }
+
+  if (room.spotlight !== null && room.spotlight.studentId === studentId) {
+    room.spotlight = null;
+    sendSpotlightToEveryone(room);
+  }
+
+  for (const other of room.connections) {
+    if (other.studentId === studentId) {
+      room.connections.delete(other);
+      other.socket.close(4007, 'Removed from the room');
+    }
+  }
+  sendRosterToTeachers(room);
+}
+
 function handleTeacherMessage(connection, message) {
   const room = connection.room;
 
@@ -1053,6 +1116,11 @@ function handleTeacherMessage(connection, message) {
     }
     room.spotlight = { studentId: message.studentId, anonymous: message.anonymous };
     sendSpotlightToEveryone(room);
+    return;
+  }
+
+  if (message.type === 'remove-student' && typeof message.studentId === 'string') {
+    removeStudent(room, message.studentId);
     return;
   }
 

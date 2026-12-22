@@ -37,8 +37,7 @@ function makePageBox(pageNumber, width, height) {
   pageBox.style.width = '100%';
   pageBox.style.aspectRatio = width + ' / ' + height;
   pageBox.style.background = 'white';
-  pageBox.style.boxShadow = '0 0 0 1px #ccc';
-  pageBox.style.marginBottom = '12px';
+  pageBox.style.marginBottom = '16px';
   return pageBox;
 }
 

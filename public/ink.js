@@ -1,6 +1,6 @@
 const PEN_WIDTH = 0.003;
-const TEACHER_COLOR = 'red';
-const STUDENT_COLOR = 'blue';
+const TEACHER_COLOR = '#D5281B';
+const STUDENT_COLOR = '#1F55D0';
 const SEND_EVERY_MS = 50;
 const MAX_NUMBERS_PER_STROKE = 2000 * 2;
 const MAX_NUMBERS_PER_QUEUED_MESSAGE = 1000;

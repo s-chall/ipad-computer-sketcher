@@ -25,6 +25,23 @@ test('serves the viewer and PDF.js files, nothing else', async (t) => {
   assert.strictEqual(grid.status, 200);
   assert.strictEqual(grid.headers.get('content-type'), 'text/javascript');
 
+  const styles = await get('/app.css');
+  assert.strictEqual(styles.status, 200);
+  assert.strictEqual(styles.headers.get('content-type'), 'text/css');
+
+  const appFont = await get('/fonts/Newsreader-Variable.woff2');
+  assert.strictEqual(appFont.status, 200);
+  assert.strictEqual(appFont.headers.get('content-type'), 'font/woff2');
+
+  const uiFont = await get('/fonts/BricolageGrotesque-Variable.woff');
+  assert.strictEqual(uiFont.status, 200);
+  assert.strictEqual(uiFont.headers.get('content-type'), 'font/woff');
+
+  assert.strictEqual((await get('/fonts/..%2F..%2Fserver.js')).status, 404);
+  assert.strictEqual((await get('/fonts/../server.js')).status, 404);
+  assert.strictEqual((await get('/fonts/Newsreader-LICENSE.txt')).status, 404);
+  assert.strictEqual((await get('/fonts/missing.woff2')).status, 404);
+
   const pdfjs = await get('/vendor/pdfjs/build/pdf.mjs');
   assert.strictEqual(pdfjs.status, 200);
   assert.strictEqual(pdfjs.headers.get('content-type'), 'text/javascript');

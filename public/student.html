@@ -1,42 +1,87 @@
 <!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Join room</title></head>
-<body>
-  <p id="status-message">Loading…</p>
-  <p id="connection-status"></p>
-  <p id="pdf-status"></p>
-  <p id="follow-message" hidden>Following your teacher</p>
-  <div id="ink-tools" style="position: sticky; top: 0; z-index: 1; background: white; padding: 4px 0" hidden>
-    <button type="button" id="undo-button">Undo</button>
-    <button type="button" id="clear-button">Clear my ink</button>
-    <span id="ink-message"></span>
-    <strong id="spotlight-banner" hidden></strong>
-    <strong id="writing-message" hidden>Your teacher has paused writing</strong>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Join room</title><link rel="stylesheet" href="/app.css"></head>
+<body class="mat">
+  <main id="message-screen" class="message-screen" hidden>
+    <p class="wordmark">PDF Sharer</p>
+    <section class="card message-card">
+      <h1 id="message-title"></h1>
+      <p id="message-text"></p>
+      <button type="button" id="message-button" class="button button-dark" hidden>Try again</button>
+    </section>
+  </main>
+
+  <main id="code-screen" class="join-screen" hidden>
+    <p class="wordmark">PDF Sharer</p>
+    <form id="code-form" class="card join-card">
+      <label class="join-label">Room code
+        <input id="code-input" class="code-input" type="text" required maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC 123">
+      </label>
+      <p id="code-error" class="join-error" role="alert"></p>
+      <button class="button button-main join-button">Next</button>
+    </form>
+  </main>
+
+  <main id="join-screen" class="join-screen" hidden>
+    <p class="wordmark">PDF Sharer</p>
+    <form id="join-form" class="card join-card">
+      <p class="muted join-room">Room <strong id="join-room-code"></strong></p>
+      <label class="join-label">What's your name?
+        <input id="name-input" type="text" required maxlength="40" autocomplete="off">
+      </label>
+      <p id="error-message" class="join-error" role="alert"></p>
+      <button class="button button-main join-button">Join</button>
+    </form>
+  </main>
+
+  <div id="student-screen" hidden>
+    <header id="student-bar" class="student-bar">
+      <strong id="student-name" class="student-name floating"></strong>
+      <p id="bar-status" class="bar-status floating" role="status"></p>
+    </header>
+    <div class="tool-bar floating" role="toolbar" aria-label="Writing">
+      <div id="ink-tools" class="ink-tools">
+        <button type="button" id="undo-button" class="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 010 10H9"/></svg> Undo</button>
+        <button type="button" id="clear-button" class="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg> Clear</button>
+      </div>
+      <span id="writing-off" hidden>Writing is off</span>
+    </div>
+    <div class="strips student-strips">
+      <div id="connection-strip" class="strip" role="status" hidden></div>
+      <div id="ink-full-strip" class="strip" role="status" hidden>
+        Too much writing. Your last line wasn't saved.
+        <button type="button" id="clear-writing-button" class="button button-dark">Clear my writing</button>
+      </div>
+    </div>
+    <main id="pdf-pages" class="student-pages"></main>
   </div>
-  <div id="pdf-pages" style="max-width: 900px"></div>
-
-  <form id="join-form" hidden>
-    <label>Your name <input id="name-input" required maxlength="40" autocomplete="off"></label>
-    <button>Join</button>
-  </form>
-
-  <p id="error-message" role="alert"></p>
 
   <script>
-    const statusMessage = document.getElementById('status-message');
+    const messageTitle = document.getElementById('message-title');
+    const messageText = document.getElementById('message-text');
+    const messageButton = document.getElementById('message-button');
+    const connectionStrip = document.getElementById('connection-strip');
+    const inkFullStrip = document.getElementById('ink-full-strip');
+    const clearWritingButton = document.getElementById('clear-writing-button');
     const joinForm = document.getElementById('join-form');
     const nameInput = document.getElementById('name-input');
     const errorMessage = document.getElementById('error-message');
-    const connectionStatus = document.getElementById('connection-status');
-    const pdfStatus = document.getElementById('pdf-status');
     const pdfPages = document.getElementById('pdf-pages');
-    const followMessage = document.getElementById('follow-message');
+    const messageScreen = document.getElementById('message-screen');
+    const joinScreen = document.getElementById('join-screen');
+    const joinRoomCode = document.getElementById('join-room-code');
+    const codeScreen = document.getElementById('code-screen');
+    const codeForm = document.getElementById('code-form');
+    const codeInput = document.getElementById('code-input');
+    const codeError = document.getElementById('code-error');
+    const studentScreen = document.getElementById('student-screen');
+    const studentBar = document.getElementById('student-bar');
+    const studentName = document.getElementById('student-name');
+    const barStatus = document.getElementById('bar-status');
+    const writingOff = document.getElementById('writing-off');
     const inkTools = document.getElementById('ink-tools');
     const undoButton = document.getElementById('undo-button');
     const clearButton = document.getElementById('clear-button');
-    const inkMessage = document.getElementById('ink-message');
-    const spotlightBanner = document.getElementById('spotlight-banner');
-    const writingMessage = document.getElementById('writing-message');
 
     const SNAP_BACK_WAIT_MS = 300;
     let freeScroll = true;
@@ -49,9 +94,53 @@
       const ink = await inkReady;
       const allowed = canWrite && spotlight === null;
       ink.setDrawingAllowed(allowed);
-      undoButton.disabled = !allowed;
-      clearButton.disabled = !allowed;
-      writingMessage.hidden = canWrite;
+      inkTools.hidden = !allowed;
+      writingOff.hidden = allowed;
+    }
+
+    function showFollowing() {
+      barStatus.textContent = '';
+      const dot = document.createElement('span');
+      dot.className = 'follow-dot';
+      barStatus.appendChild(dot);
+      barStatus.appendChild(document.createTextNode('Following teacher'));
+    }
+
+    function showBarStatus() {
+      const isWatching = spotlight !== null;
+      document.body.classList.toggle('showing', isWatching);
+      studentBar.classList.toggle('student-bar-showing', isWatching);
+      if (isWatching && spotlight.name === null) {
+        barStatus.textContent = "A student's work";
+      } else if (isWatching) {
+        barStatus.textContent = spotlight.name + "'s work";
+      } else if (!freeScroll) {
+        showFollowing();
+      } else {
+        barStatus.textContent = '';
+      }
+    }
+
+    function showMessage(title, text, hasButton) {
+      messageTitle.textContent = title;
+      messageText.textContent = text;
+      messageButton.hidden = !hasButton;
+      joinScreen.hidden = true;
+      studentScreen.hidden = true;
+      messageScreen.hidden = false;
+      if (hasButton) {
+        messageButton.focus();
+      }
+    }
+
+    function showStudentScreen() {
+      messageScreen.hidden = true;
+      studentScreen.hidden = false;
+    }
+
+    function showConnectionStrip(text) {
+      connectionStrip.textContent = text;
+      connectionStrip.hidden = text === '';
     }
 
     function isLocked() {
@@ -78,23 +167,16 @@
       } else {
         document.documentElement.style.overflow = '';
       }
-      followMessage.hidden = freeScroll || spotlight !== null;
+      showBarStatus();
     }
 
     async function applySpotlight(newSpotlight) {
       spotlight = newSpotlight;
       const ink = await inkReady;
       if (spotlight === null) {
-        spotlightBanner.hidden = true;
         ink.replaceLayer('spotlight', []);
         ink.showLayers(null);
       } else {
-        if (spotlight.name === null) {
-          spotlightBanner.textContent = "Showing a student's work";
-        } else {
-          spotlightBanner.textContent = 'Showing ' + spotlight.name + "'s work";
-        }
-        spotlightBanner.hidden = false;
         ink.replaceLayer('spotlight', spotlight.ink);
         ink.showLayers(['teacher', 'spotlight']);
       }
@@ -183,14 +265,13 @@
         return;
       }
       latestPdfVersion = version;
-      pdfStatus.textContent = 'Loading PDF…';
 
       try {
         const response = await fetch('/api/rooms/' + roomCode + '/pdf', {
           headers: { authorization: 'Bearer ' + localStorage.getItem(tokenKey) },
         });
         if (!response.ok) {
-          pdfStatus.textContent = 'Could not load the PDF';
+          showMessage("Can't open the PDF", 'Tell your teacher.', false);
           return;
         }
         const downloadedVersion = Number(response.headers.get('x-pdf-version'));
@@ -202,13 +283,13 @@
         const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
         if (pageCount !== undefined) {
           shownPdfVersion = downloadedVersion;
-          pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
+          showStudentScreen();
           goToLockedPosition();
           lastSentPosition = null;
           sendPosition();
         }
       } catch (error) {
-        pdfStatus.textContent = 'Could not open the PDF. Let your teacher know.';
+        showMessage("Can't open the PDF", 'Tell your teacher.', false);
       }
     }
 
@@ -228,9 +309,9 @@
           canWrite = message.settings.studentsCanWrite;
           applyWritingLock();
           ink.loadInk(message.ink, message.pdfVersion);
-          connectionStatus.textContent = 'Connected';
+          showConnectionStrip('');
           if (message.pdfVersion === 0) {
-            pdfStatus.textContent = 'Waiting for your teacher to share a PDF';
+            showMessage("You're in, " + studentName.textContent + '!', 'Look for your name on the board.', false);
           }
           freeScroll = message.settings.freeScroll;
           teacherPosition = message.position;
@@ -245,7 +326,7 @@
           goToLockedPosition();
         }
         if (message.type === 'pdf') {
-          inkMessage.textContent = '';
+          inkFullStrip.hidden = true;
           ink.loadInk({}, message.version);
           loadPdf(message.version);
         }
@@ -254,7 +335,7 @@
         }
         if (message.type === 'ink-full') {
           ink.receive(message);
-          inkMessage.textContent = "That stroke wasn't saved because there is too much ink on this PDF. Try clearing some.";
+          inkFullStrip.hidden = false;
         }
         if (message.type === 'settings') {
           freeScroll = message.settings.freeScroll;
@@ -274,13 +355,18 @@
       socket.addEventListener('close', (event) => {
         if (event.code === 4001 || event.code === 4004) {
           localStorage.removeItem(tokenKey);
-          connectionStatus.textContent = 'This room has ended. Reload the page to join again.';
+          showMessage('Room ended', 'Ask your teacher for a new code.', false);
+          return;
+        }
+        if (event.code === 4007) {
+          localStorage.removeItem(tokenKey);
+          showMessage('You were removed from the room', 'Ask your teacher if this was a mistake.', false);
           return;
         }
         if (event.code === 4005) {
-          connectionStatus.textContent = 'This room is full right now. Trying again…';
+          showConnectionStrip('Room full. Trying again.');
         } else {
-          connectionStatus.textContent = 'Reconnecting…';
+          showConnectionStrip('Reconnecting. You can keep writing.');
         }
         setTimeout(connect, 2000);
       });
@@ -291,20 +377,25 @@
       ink.undo();
     });
 
-    clearButton.addEventListener('click', async () => {
-      if (!confirm('Clear all of your ink on this PDF?')) {
+    async function clearMyWriting() {
+      if (!confirm('Clear all your writing?')) {
         return;
       }
       const ink = await inkReady;
       ink.clearMine();
-    });
+      inkFullStrip.hidden = true;
+    }
+
+    clearButton.addEventListener('click', clearMyWriting);
+    clearWritingButton.addEventListener('click', clearMyWriting);
+    messageButton.addEventListener('click', () => location.reload());
 
     async function showJoined(student) {
       const ink = await inkReady;
       ink.setUp(student.id, null, sendToServer);
-      inkTools.hidden = false;
-      joinForm.hidden = true;
-      statusMessage.textContent = 'Joined room ' + roomCode + ' as ' + student.name;
+      studentName.textContent = student.name;
+      joinScreen.hidden = true;
+      showStudentScreen();
       connect();
     }
 
@@ -327,7 +418,63 @@
       return true;
     }
 
+    function showRoomCode(element, code) {
+      element.textContent = code.slice(0, 3);
+      const secondHalf = document.createElement('span');
+      secondHalf.className = 'code-gap';
+      secondHalf.textContent = code.slice(3);
+      element.appendChild(secondHalf);
+    }
+
+    function describeJoinError(status) {
+      if (status === 409) {
+        return 'Name taken. Add your last initial.';
+      }
+      if (status === 403) {
+        return 'Room full.';
+      }
+      if (status === 400) {
+        return 'Enter a name, up to 40 letters.';
+      }
+      if (status === 429) {
+        return 'Too many tries. Wait a minute.';
+      }
+      return 'Could not join. Try again.';
+    }
+
+    function cleanCode(text) {
+      let code = '';
+      for (const letter of text.toUpperCase()) {
+        if (letter !== ' ') {
+          code = code + letter;
+        }
+      }
+      return code;
+    }
+
+    codeForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      codeError.textContent = '';
+      const code = cleanCode(codeInput.value);
+      try {
+        const response = await fetch('/api/rooms/' + encodeURIComponent(code));
+        if (response.ok) {
+          location.href = '/j/' + code;
+        } else if (response.status === 429) {
+          codeError.textContent = 'Too many tries. Wait a minute.';
+        } else {
+          codeError.textContent = 'No room with that code.';
+        }
+      } catch (error) {
+        codeError.textContent = 'Could not check the code. Try again.';
+      }
+    });
+
     async function start() {
+      if (location.pathname === '/join') {
+        codeScreen.hidden = false;
+        return;
+      }
       const rejoined = await tryRejoin();
       if (rejoined) {
         return;
@@ -335,13 +482,12 @@
 
       const response = await fetch('/api/rooms/' + roomCode);
       if (!response.ok) {
-        statusMessage.textContent = 'Room ' + roomCode + ' not found. Check the code with your teacher.';
+        showMessage('Room not found', 'Check the code.', true);
         return;
       }
 
-      statusMessage.textContent = 'Join room ' + roomCode;
-      joinForm.hidden = false;
-      nameInput.focus();
+      showRoomCode(joinRoomCode, roomCode);
+      joinScreen.hidden = false;
     }
 
     joinForm.addEventListener('submit', async (event) => {
@@ -356,7 +502,7 @@
       const data = await response.json();
 
       if (!response.ok) {
-        errorMessage.textContent = data.error;
+        errorMessage.textContent = describeJoinError(response.status);
         return;
       }
 

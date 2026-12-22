@@ -1,87 +1,210 @@
 <!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>Teacher</title></head>
-<body>
-  <button id="create-button">Create room</button>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PDF Sharer</title><link rel="stylesheet" href="/app.css"></head>
+<body class="mat">
+  <main id="start-screen" class="start-screen">
+    <div class="start-intro">
+      <h1>PDF Sharer</h1>
+      <button type="button" id="create-button" class="button button-main start-button">Create room</button>
+    </div>
+    <div id="start-demo" class="start-demo"></div>
+  </main>
 
   <div id="room-section" hidden>
-    <p>Room code: <strong id="room-code"></strong></p>
-    <img id="qr-image" alt="QR code to join the room" width="240" height="240">
-    <p>
-      <input id="join-link" readonly size="40" aria-label="Join link">
-      <button id="copy-button">Copy link</button>
-      <span id="copy-message" role="status"></span>
-    </p>
-    <p>
-      <input type="file" id="pdf-input" accept="application/pdf" aria-label="PDF file">
-      <button id="upload-button">Upload PDF</button>
-      <span id="upload-message" role="status"></span>
-    </p>
-    <p id="pdf-status">No PDF yet</p>
-    <div style="position: sticky; top: 0; z-index: 1; background: white; padding: 4px 0">
-      <label><input type="radio" name="view" id="document-view-radio" checked> Document</label>
-      <label><input type="radio" name="view" id="grid-view-radio"> Class grid</label>
-      |
-      <button type="button" id="undo-button">Undo</button>
-      <button type="button" id="clear-button">Clear my ink</button>
-      <label>
-        Show ink from
-        <select id="student-select">
-          <option value="">No student</option>
-        </select>
-      </label>
-      <span id="ink-message"></span>
-      <br>
-      <span id="spotlight-status">No spotlight. Tap a student in the class grid to spotlight their work.</span>
-      <label><input type="checkbox" id="show-name-checkbox"> Show the student's name</label>
-      <button type="button" id="stop-spotlight-button" disabled>Stop spotlight</button>
+    <header id="top-bar" class="top-bar" hidden>
+      <div class="top-bar-side floating">
+        <strong class="room-code" id="top-bar-code"></strong>
+        <button type="button" id="invite-button" class="button button-main">Invite</button>
+      </div>
+      <div id="writing-tools" class="tool-bar floating" role="toolbar" aria-label="Writing">
+        <button type="button" id="undo-button" class="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 010 10H9"/></svg> Undo</button>
+        <button type="button" id="clear-button" class="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg> Clear</button>
+      </div>
+      <div class="top-bar-side top-bar-right floating">
+        <button type="button" id="change-pdf-button" class="button">Change PDF</button>
+        <div class="switch">
+          <button type="button" id="page-switch" aria-pressed="true">Page</button>
+          <button type="button" id="class-switch" aria-pressed="false">Class</button>
+        </div>
+      </div>
+    </header>
+    <div class="strips">
+      <div id="connection-strip" class="strip" role="status" hidden>Reconnecting. You can keep writing.</div>
+      <div id="ink-full-strip" class="strip" role="status" hidden>
+        Too much writing. Your last line wasn't saved.
+        <button type="button" id="clear-writing-button" class="button button-dark">Clear my writing</button>
+      </div>
+      <div id="upload-strip" class="strip" role="status" hidden></div>
     </div>
-    <p>
-      <label><input type="checkbox" id="free-scroll-checkbox" checked> Let students scroll freely</label>
-      <label><input type="checkbox" id="students-write-checkbox" checked> Let students write</label>
-    </p>
-    <h2>Students (<span id="student-count">0</span>) <small id="live-status"></small></h2>
-    <ol id="student-list"></ol>
-    <div id="grid-view" hidden>
-      <div id="spotlight-view" hidden style="margin-bottom: 16px"></div>
-      <div id="class-grid"></div>
+
+    <div id="invite-screen" class="invite-screen" hidden>
+      <main class="lobby">
+        <section class="card lobby-card">
+          <p class="lobby-join-at">Join at <strong id="short-join-link"></strong></p>
+          <strong id="invite-code" class="lobby-code"></strong>
+          <button type="button" id="qr-button" class="button button-outline">Show QR code</button>
+        </section>
+        <section class="lobby-joined on-mat">
+          <h2><span id="joined-count">0</span> joined</h2>
+          <ul id="joined-list" class="joined-list"></ul>
+        </section>
+        <section id="add-pdf-section" class="lobby-action on-mat">
+          <button type="button" id="choose-file-button" class="button button-main button-big">Choose PDF</button>
+          <p id="upload-message" role="status">Up to 25 MB</p>
+        </section>
+        <section id="back-to-page-section" class="lobby-action on-mat" hidden>
+          <button type="button" id="back-to-page-button" class="button button-main button-big">Back to page</button>
+        </section>
+      </main>
+      <dialog id="qr-dialog" class="qr-dialog" aria-label="QR code to join">
+        <div class="qr-dialog-inside">
+          <img id="qr-image" alt="QR code to join the room" width="340" height="340">
+          <p id="join-link-text" class="qr-link"></p>
+          <div class="qr-buttons">
+            <button type="button" id="copy-button" class="button button-outline">Copy link</button>
+            <button type="button" id="qr-close-button" class="button button-dark">Close</button>
+          </div>
+        </div>
+      </dialog>
+      <dialog id="remove-dialog" class="qr-dialog" aria-labelledby="remove-title">
+        <div class="qr-dialog-inside">
+          <h2 id="remove-title" class="remove-title"></h2>
+          <p class="remove-text">Their writing will be deleted.</p>
+          <div class="qr-buttons">
+            <button type="button" id="remove-cancel-button" class="button button-outline">Cancel</button>
+            <button type="button" id="remove-confirm-button" class="button button-danger">Remove</button>
+          </div>
+        </div>
+      </dialog>
     </div>
-    <div id="pdf-pages" style="max-width: 900px"></div>
+
+    <input type="file" id="pdf-input" accept="application/pdf" aria-label="PDF file" hidden>
+
+    <div id="page-screen" class="page-screen" hidden>
+      <main class="page-main">
+        <div id="grid-view" class="on-mat" hidden>
+          <div id="class-grid" class="class-grid"></div>
+        </div>
+        <div id="pdf-pages" class="pdf-pages"></div>
+      </main>
+      <aside id="class-panel" class="class-panel" aria-label="Shown to the class" hidden>
+        <div class="class-panel-header on-yellow">
+          <h2 id="spotlight-status"></h2>
+          <button type="button" class="button button-dark stop-spotlight-button">Stop</button>
+        </div>
+        <label class="class-panel-option">Show name to class <input type="checkbox" id="show-name-checkbox"></label>
+        <div id="spotlight-view"></div>
+      </aside>
+      <aside id="students-panel" class="panel students-panel" aria-label="Students">
+        <div id="showing-strip" class="showing-strip on-yellow" hidden>
+          <strong id="showing-text"></strong>
+          <button type="button" class="button button-dark stop-spotlight-button">Stop</button>
+        </div>
+        <div class="students-heading">
+          <h2>Students</h2>
+          <span class="muted"><span id="online-count">0</span> online</span>
+        </div>
+        <ol id="page-ruler" class="page-ruler" aria-label="Students by page"></ol>
+        <div id="no-page-row" class="extra-row" hidden>
+          <span class="extra-row-title">No page yet</span>
+          <div id="no-page-chips" class="chips"></div>
+        </div>
+        <div id="offline-row" class="extra-row" hidden>
+          <span class="extra-row-title">Offline</span>
+          <div id="offline-chips" class="chips"></div>
+        </div>
+        <div class="panel-controls">
+          <label class="control-row">Show writing by
+            <select id="student-select">
+              <option value="">No one</option>
+            </select>
+          </label>
+          <label class="control-row">Let students scroll <input type="checkbox" id="free-scroll-checkbox" checked></label>
+          <label class="control-row">Let students write <input type="checkbox" id="students-write-checkbox" checked></label>
+        </div>
+      </aside>
+    </div>
   </div>
 
-  <p id="error-message" hidden></p>
+  <main id="message-screen" class="message-screen" hidden>
+    <section class="card message-card">
+      <h1 id="message-title"></h1>
+      <p id="message-text"></p>
+      <button type="button" id="message-button" class="button button-dark" hidden></button>
+    </section>
+  </main>
+
+  <p id="error-message" class="card error-card" hidden></p>
 
   <script>
     const createButton = document.getElementById('create-button');
+    const startScreen = document.getElementById('start-screen');
     const roomSection = document.getElementById('room-section');
-    const roomCodeText = document.getElementById('room-code');
+    const topBar = document.getElementById('top-bar');
+    const topBarCode = document.getElementById('top-bar-code');
+    const inviteButton = document.getElementById('invite-button');
+    const changePdfButton = document.getElementById('change-pdf-button');
+    const pageSwitch = document.getElementById('page-switch');
+    const classSwitch = document.getElementById('class-switch');
+    const inviteScreen = document.getElementById('invite-screen');
+    const pageScreen = document.getElementById('page-screen');
     const qrImage = document.getElementById('qr-image');
-    const joinLinkInput = document.getElementById('join-link');
+    const joinLinkText = document.getElementById('join-link-text');
     const copyButton = document.getElementById('copy-button');
-    const copyMessage = document.getElementById('copy-message');
-    const studentCount = document.getElementById('student-count');
-    const liveStatus = document.getElementById('live-status');
-    const studentList = document.getElementById('student-list');
+    const qrButton = document.getElementById('qr-button');
+    const qrDialog = document.getElementById('qr-dialog');
+    const qrCloseButton = document.getElementById('qr-close-button');
+    const removeDialog = document.getElementById('remove-dialog');
+    const removeTitle = document.getElementById('remove-title');
+    const removeCancelButton = document.getElementById('remove-cancel-button');
+    const removeConfirmButton = document.getElementById('remove-confirm-button');
+    const inviteCode = document.getElementById('invite-code');
+    const shortJoinLink = document.getElementById('short-join-link');
+    const addPdfSection = document.getElementById('add-pdf-section');
+    const chooseFileButton = document.getElementById('choose-file-button');
+    const backToPageSection = document.getElementById('back-to-page-section');
+    const backToPageButton = document.getElementById('back-to-page-button');
+    const joinedCount = document.getElementById('joined-count');
+    const joinedList = document.getElementById('joined-list');
+    const connectionStrip = document.getElementById('connection-strip');
+    const inkFullStrip = document.getElementById('ink-full-strip');
+    const clearWritingButton = document.getElementById('clear-writing-button');
+    const uploadStrip = document.getElementById('upload-strip');
+    const messageScreen = document.getElementById('message-screen');
+    const messageTitle = document.getElementById('message-title');
+    const messageText = document.getElementById('message-text');
+    const messageButton = document.getElementById('message-button');
+    const writingTools = document.getElementById('writing-tools');
+    const classPanel = document.getElementById('class-panel');
+    const studentsPanel = document.getElementById('students-panel');
+    const showingStrip = document.getElementById('showing-strip');
+    const showingText = document.getElementById('showing-text');
+    const onlineCount = document.getElementById('online-count');
+    const pageRuler = document.getElementById('page-ruler');
+    const noPageRow = document.getElementById('no-page-row');
+    const noPageChips = document.getElementById('no-page-chips');
+    const offlineRow = document.getElementById('offline-row');
+    const offlineChips = document.getElementById('offline-chips');
     const errorMessage = document.getElementById('error-message');
     const pdfInput = document.getElementById('pdf-input');
-    const uploadButton = document.getElementById('upload-button');
     const uploadMessage = document.getElementById('upload-message');
 
-    const pdfStatus = document.getElementById('pdf-status');
     const pdfPages = document.getElementById('pdf-pages');
     const freeScrollCheckbox = document.getElementById('free-scroll-checkbox');
     const studentsWriteCheckbox = document.getElementById('students-write-checkbox');
     const undoButton = document.getElementById('undo-button');
     const clearButton = document.getElementById('clear-button');
     const studentSelect = document.getElementById('student-select');
-    const inkMessage = document.getElementById('ink-message');
-    const documentViewRadio = document.getElementById('document-view-radio');
-    const gridViewRadio = document.getElementById('grid-view-radio');
     const gridView = document.getElementById('grid-view');
     const classGrid = document.getElementById('class-grid');
     const spotlightStatus = document.getElementById('spotlight-status');
     const showNameCheckbox = document.getElementById('show-name-checkbox');
-    const stopSpotlightButton = document.getElementById('stop-spotlight-button');
+    const stopSpotlightButtons = document.querySelectorAll('.stop-spotlight-button');
+    const REDRAW_EVERY_MS = 250;
+    const MAX_PAGES_TO_LIST_ALL = 12;
+    let redrawTimer = null;
+    let pageCount = 0;
+    let lastTeacherPage = null;
     const spotlightView = document.getElementById('spotlight-view');
     const gridReady = import('/class-grid.js');
     let spotlight = null;
@@ -93,21 +216,112 @@
     let positionTimer = null;
     const MAX_PDF_SIZE = 25 * 1024 * 1024;
     let currentRoomCode = null;
+    let currentJoinUrl = '';
+    let currentScreen = null;
+
+    function showMessage(title, text, buttonText) {
+      messageTitle.textContent = title;
+      messageText.textContent = text;
+      messageButton.textContent = buttonText;
+      messageButton.hidden = false;
+      roomSection.hidden = true;
+      messageScreen.hidden = false;
+      messageButton.focus();
+    }
+
+    function hideMessage() {
+      messageScreen.hidden = true;
+      roomSection.hidden = false;
+    }
+
+    messageButton.addEventListener('click', async () => {
+      if (messageButton.textContent === 'Choose PDF') {
+        pdfInput.click();
+        return;
+      }
+      const data = await createRoom();
+      if (data !== null) {
+        location.reload();
+      }
+    });
 
     function showError(text) {
       errorMessage.textContent = text;
       errorMessage.hidden = false;
     }
 
+    function showRoomCode(element, code) {
+      element.textContent = code.slice(0, 3);
+      const secondHalf = document.createElement('span');
+      secondHalf.className = 'code-gap';
+      secondHalf.textContent = code.slice(3);
+      element.appendChild(secondHalf);
+    }
+
+    function withoutProtocol(url) {
+      return url.replace(/^https?:\/\//, '');
+    }
+
+    function makeShortJoinLink(joinUrl) {
+      const roomPart = joinUrl.lastIndexOf('/j/');
+      return withoutProtocol(joinUrl.slice(0, roomPart)) + '/join';
+    }
+
     function showRoom(code, joinUrl) {
       currentRoomCode = code;
-      createButton.hidden = true;
-      roomCodeText.textContent = code;
+      currentJoinUrl = joinUrl;
+      startScreen.hidden = true;
+      showRoomCode(topBarCode, code);
+      showRoomCode(inviteCode, code);
       qrImage.src = '/api/rooms/' + code + '/qr.svg';
-      joinLinkInput.value = joinUrl;
+      joinLinkText.textContent = withoutProtocol(joinUrl);
+      shortJoinLink.textContent = makeShortJoinLink(joinUrl);
       roomSection.hidden = false;
       location.hash = code;
       connect(code);
+    }
+
+    function hasPdf() {
+      return latestPdfVersion > 0;
+    }
+
+    function showInvitePanel() {
+      addPdfSection.hidden = hasPdf();
+      backToPageSection.hidden = !hasPdf();
+    }
+
+    async function rememberPagePosition() {
+      if (currentScreen !== 'page') {
+        return;
+      }
+      const viewer = await import('/pdf-viewer.js');
+      documentPosition = viewer.getPosition();
+      await findTeacherPage();
+    }
+
+    async function showScreen(name) {
+      await rememberPagePosition();
+      currentScreen = name;
+      topBar.hidden = name === 'invite';
+      writingTools.hidden = name !== 'page';
+      studentsPanel.hidden = name !== 'page';
+      if (name !== 'class') {
+        classPanel.hidden = true;
+      }
+      inviteScreen.hidden = name !== 'invite';
+      pageScreen.hidden = name !== 'page' && name !== 'class';
+      pageSwitch.setAttribute('aria-pressed', String(name === 'page'));
+      classSwitch.setAttribute('aria-pressed', String(name === 'class'));
+      if (name === 'invite') {
+        showInvitePanel();
+      }
+      if (name === 'page') {
+        await showDocumentView();
+        scheduleRedraw();
+      }
+      if (name === 'class') {
+        showGridView();
+      }
     }
 
     let latestPdfVersion = 0;
@@ -131,27 +345,31 @@
       ink.undo();
     });
 
-    clearButton.addEventListener('click', async () => {
-      if (!confirm('Clear all of your ink on this PDF?')) {
+    async function clearMyWriting() {
+      if (!confirm('Clear all your writing?')) {
         return;
       }
       const ink = await inkReady;
       ink.clearMine();
-    });
+      inkFullStrip.hidden = true;
+    }
+
+    clearButton.addEventListener('click', clearMyWriting);
+    clearWritingButton.addEventListener('click', clearMyWriting);
 
     async function loadPdf(version) {
       if (version <= latestPdfVersion) {
         return;
       }
       latestPdfVersion = version;
-      pdfStatus.textContent = 'Loading PDF…';
+      showInvitePanel();
 
       try {
         const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
           headers: { authorization: 'Bearer ' + localStorage.getItem('teacherToken:' + currentRoomCode) },
         });
         if (!response.ok) {
-          pdfStatus.textContent = 'Could not load the PDF';
+          showMessage("Can't open this PDF", 'It may be damaged or have a password.', 'Choose PDF');
           return;
         }
         const downloadedVersion = Number(response.headers.get('x-pdf-version'));
@@ -160,15 +378,17 @@
           return;
         }
         const viewer = await import('/pdf-viewer.js');
-        const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
-        if (pageCount !== undefined) {
+        const shownPageCount = await viewer.showPdf(pdfPages, pdfBytes);
+        if (shownPageCount !== undefined) {
           shownPdfVersion = downloadedVersion;
-          pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
+          hideMessage();
+          pageCount = shownPageCount;
+          scheduleRedraw();
           documentPosition = null;
           refreshGrid();
         }
       } catch (error) {
-        pdfStatus.textContent = 'Could not open this PDF. It may be damaged or password-protected. Try exporting it again and uploading the new copy.';
+        showMessage("Can't open this PDF", 'It may be damaged or have a password.', 'Choose PDF');
       }
     }
 
@@ -177,7 +397,7 @@
       studentSelect.innerHTML = '';
       const noneOption = document.createElement('option');
       noneOption.value = '';
-      noneOption.textContent = 'No student';
+      noneOption.textContent = 'No one';
       studentSelect.appendChild(noneOption);
       for (const student of students) {
         const option = document.createElement('option');
@@ -199,26 +419,15 @@
 
     let currentStudents = [];
 
-    function describeStudent(student) {
-      let text = student.name;
-      if (student.online) {
-        text = text + ' (online';
-      } else {
-        text = text + ' (offline';
-      }
-      if (student.position !== null) {
-        text = text + ', page ' + student.position.page;
-      }
-      return text + ')';
-    }
-
     async function refreshGrid() {
       if (gridView.hidden) {
         return;
       }
       const grid = await gridReady;
-      grid.updateGrid(classGrid, currentStudents);
-      grid.updateSpotlightView(spotlightView, findSpotlightedStudent());
+      const shownStudent = findSpotlightedStudent();
+      classPanel.hidden = shownStudent === null;
+      grid.updateGrid(classGrid, currentStudents, lastTeacherPage);
+      grid.updateSpotlightView(spotlightView, shownStudent);
       grid.inkChanged(null);
     }
 
@@ -237,15 +446,13 @@
     function showSpotlightControls() {
       const student = findSpotlightedStudent();
       if (spotlight === null || student === null) {
-        spotlightStatus.textContent = 'No spotlight. Tap a student in the class grid to spotlight their work.';
-        stopSpotlightButton.disabled = true;
+        spotlightStatus.textContent = '';
+        showingStrip.hidden = true;
       } else {
-        let shownAs = "\"A student's work\"";
-        if (!spotlight.anonymous) {
-          shownAs = 'their name';
-        }
-        spotlightStatus.textContent = 'Spotlight on ' + student.name + ' (the class sees ' + shownAs + ').';
-        stopSpotlightButton.disabled = false;
+        const text = 'Showing ' + student.name + "'s work";
+        spotlightStatus.textContent = text;
+        showingText.textContent = text;
+        showingStrip.hidden = false;
         showNameCheckbox.checked = !spotlight.anonymous;
       }
     }
@@ -254,6 +461,7 @@
       spotlight = newSpotlight;
       const grid = await gridReady;
       if (spotlight === null) {
+        showNameCheckbox.checked = false;
         grid.setSpotlightedStudent(null);
       } else {
         grid.setSpotlightedStudent(spotlight.studentId);
@@ -274,9 +482,15 @@
       }
     });
 
-    stopSpotlightButton.addEventListener('click', () => {
-      sendToServer({ type: 'stop-spotlight' });
-    });
+    for (const button of stopSpotlightButtons) {
+      button.addEventListener('click', () => {
+        sendToServer({ type: 'stop-spotlight' });
+        const shownTile = classGrid.querySelector('.tile-shown');
+        if (currentScreen === 'class' && shownTile !== null) {
+          shownTile.focus();
+        }
+      });
+    }
 
     async function onInkChanged(layer) {
       if (gridView.hidden) {
@@ -295,27 +509,158 @@
       }
     }
 
-    async function showGridView() {
-      const viewer = await import('/pdf-viewer.js');
-      documentPosition = viewer.getPosition();
+    function showGridView() {
       pdfPages.hidden = true;
       gridView.hidden = false;
       refreshGrid();
     }
 
-    documentViewRadio.addEventListener('change', showDocumentView);
-    gridViewRadio.addEventListener('change', showGridView);
+    pageSwitch.addEventListener('click', () => showScreen('page'));
+    classSwitch.addEventListener('click', () => showScreen('class'));
+    inviteButton.addEventListener('click', () => showScreen('invite'));
+    backToPageButton.addEventListener('click', () => showScreen('page'));
 
-    function showStudentList() {
-      refreshGrid();
-      showSpotlightControls();
-      studentCount.textContent = currentStudents.length;
-      studentList.innerHTML = '';
+    let namesShownBefore = new Set();
+
+    function showJoinedList() {
+      joinedCount.textContent = currentStudents.length;
+      joinedList.innerHTML = '';
+      const namesShownNow = new Set();
       for (const student of currentStudents) {
         const item = document.createElement('li');
-        item.textContent = describeStudent(student);
-        studentList.appendChild(item);
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip';
+        chip.textContent = student.name;
+        if (!student.online) {
+          chip.classList.add('chip-offline');
+        }
+        if (!namesShownBefore.has(student.id)) {
+          chip.classList.add('chip-new');
+        }
+        chip.addEventListener('click', () => askToRemove(student));
+        item.appendChild(chip);
+        joinedList.appendChild(item);
+        namesShownNow.add(student.id);
       }
+      namesShownBefore = namesShownNow;
+    }
+
+    let studentToRemove = null;
+
+    function askToRemove(student) {
+      studentToRemove = student;
+      removeTitle.textContent = 'Remove ' + student.name + '?';
+      removeDialog.showModal();
+    }
+
+    removeCancelButton.addEventListener('click', () => removeDialog.close());
+    removeConfirmButton.addEventListener('click', () => {
+      sendToServer({ type: 'remove-student', studentId: studentToRemove.id });
+      removeDialog.close();
+    });
+    removeDialog.addEventListener('click', (event) => {
+      if (event.target === removeDialog) {
+        removeDialog.close();
+      }
+    });
+
+    qrButton.addEventListener('click', () => qrDialog.showModal());
+    qrCloseButton.addEventListener('click', () => qrDialog.close());
+    qrDialog.addEventListener('click', (event) => {
+      if (event.target === qrDialog) {
+        qrDialog.close();
+      }
+    });
+
+    function makeChip(text, kind) {
+      const chip = document.createElement('span');
+      chip.className = 'chip ' + kind;
+      chip.textContent = text;
+      return chip;
+    }
+
+    async function findTeacherPage() {
+      const viewer = await import('/pdf-viewer.js');
+      const position = viewer.getPosition(0.5);
+      if (position !== null) {
+        lastTeacherPage = position.page;
+      }
+      return lastTeacherPage;
+    }
+
+    function makeRulerRow(pageNumber, chips) {
+      const row = document.createElement('li');
+      const number = document.createElement('span');
+      number.className = 'page-number';
+      number.textContent = pageNumber;
+      const chipBox = document.createElement('div');
+      chipBox.className = 'chips';
+      for (const chip of chips) {
+        chipBox.appendChild(chip);
+      }
+      row.appendChild(number);
+      row.appendChild(chipBox);
+      return row;
+    }
+
+    async function showStudentsPanel() {
+      const teacherPage = await findTeacherPage();
+      const chipsByPage = new Map();
+      for (let page = 1; page <= pageCount; page++) {
+        chipsByPage.set(page, []);
+      }
+      if (chipsByPage.has(teacherPage)) {
+        chipsByPage.get(teacherPage).push(makeChip('You', 'chip-you'));
+      }
+
+      let online = 0;
+      noPageChips.innerHTML = '';
+      offlineChips.innerHTML = '';
+      for (const student of currentStudents) {
+        if (!student.online) {
+          offlineChips.appendChild(makeChip(student.name, 'chip-offline'));
+          continue;
+        }
+        online = online + 1;
+        if (student.position === null || !chipsByPage.has(student.position.page)) {
+          noPageChips.appendChild(makeChip(student.name, ''));
+        } else {
+          chipsByPage.get(student.position.page).push(makeChip(student.name, ''));
+        }
+      }
+
+      onlineCount.textContent = online;
+      noPageRow.hidden = noPageChips.children.length === 0;
+      offlineRow.hidden = offlineChips.children.length === 0;
+      pageRuler.innerHTML = '';
+      for (const [page, chips] of chipsByPage) {
+        if (pageCount > MAX_PAGES_TO_LIST_ALL && chips.length === 0) {
+          continue;
+        }
+        pageRuler.appendChild(makeRulerRow(page, chips));
+      }
+    }
+
+    function redrawNow() {
+      redrawTimer = null;
+      refreshGrid();
+      showSpotlightControls();
+      showJoinedList();
+      if (currentScreen === 'page') {
+        showStudentsPanel();
+      }
+    }
+
+    function scheduleRedraw() {
+      if (redrawTimer !== null) {
+        return;
+      }
+      redrawTimer = setTimeout(redrawNow, REDRAW_EVERY_MS);
+    }
+
+    function showStudentList() {
+      scheduleRedraw();
     }
 
     function showStudents(students) {
@@ -361,12 +706,19 @@
         const ink = await inkReady;
         if (message.type === 'welcome') {
           ink.loadInk(message.ink, message.pdfVersion);
-          liveStatus.textContent = '● live';
+          connectionStrip.hidden = true;
           freeScrollCheckbox.checked = message.settings.freeScroll;
           studentsWriteCheckbox.checked = message.settings.studentsCanWrite;
           lastSentPosition = null;
           applySpotlight(message.spotlight);
           loadPdf(message.pdfVersion);
+          if (currentScreen === null) {
+            if (message.pdfVersion === 0) {
+              showScreen('invite');
+            } else {
+              showScreen('page');
+            }
+          }
         }
         if (message.type === 'spotlight') {
           applySpotlight(message.spotlight);
@@ -376,7 +728,7 @@
           studentsWriteCheckbox.checked = message.settings.studentsCanWrite;
         }
         if (message.type === 'pdf') {
-          inkMessage.textContent = '';
+          inkFullStrip.hidden = true;
           forgetStudentPositions();
           ink.loadInk({}, message.version);
           loadPdf(message.version);
@@ -386,7 +738,7 @@
         }
         if (message.type === 'ink-full') {
           ink.receive(message);
-          inkMessage.textContent = "That stroke wasn't saved because there is too much ink on this PDF. Try clearing some.";
+          inkFullStrip.hidden = false;
         }
         if (message.type === 'roster') {
           showStudents(message.students);
@@ -398,11 +750,12 @@
 
       socket.addEventListener('close', (event) => {
         if (event.code === 4001 || event.code === 4004) {
-          liveStatus.textContent = '';
-          showError('This room no longer exists or you are not its teacher.');
+          connectionStrip.hidden = true;
+          localStorage.removeItem('teacherToken:' + code);
+          showMessage('Room ended', '', 'Create room');
           return;
         }
-        liveStatus.textContent = 'reconnecting…';
+        connectionStrip.hidden = false;
         setTimeout(() => connect(code), 2000);
       });
     }
@@ -439,6 +792,7 @@
         positionTimer = null;
         sendPosition();
       }, POSITION_SEND_EVERY_MS);
+      scheduleRedraw();
     });
 
     freeScrollCheckbox.addEventListener('change', () => {
@@ -451,31 +805,67 @@
       sendToServer({ type: 'settings', studentsCanWrite: studentsWriteCheckbox.checked });
     });
 
-    createButton.addEventListener('click', async () => {
+    async function createRoom() {
       const response = await fetch('/api/rooms', { method: 'POST' });
       if (!response.ok) {
         showError('Could not create room');
-        return;
+        return null;
       }
       const data = await response.json();
       localStorage.setItem('teacherToken:' + data.code, data.teacherToken);
       localStorage.setItem('joinUrl:' + data.code, data.joinUrl);
-      showRoom(data.code, data.joinUrl);
+      location.hash = data.code;
+      return data;
+    }
+
+    createButton.addEventListener('click', async () => {
+      const data = await createRoom();
+      if (data !== null) {
+        showRoom(data.code, data.joinUrl);
+      }
     });
 
-    uploadButton.addEventListener('click', async () => {
-      const file = pdfInput.files[0];
-      if (!file) {
-        uploadMessage.textContent = 'Choose a PDF first';
-        return;
+    function setUploading(isUploading) {
+      chooseFileButton.disabled = isUploading;
+      changePdfButton.disabled = isUploading;
+      if (isUploading) {
+        chooseFileButton.textContent = 'Uploading';
+        changePdfButton.textContent = 'Uploading';
+      } else {
+        chooseFileButton.textContent = 'Choose PDF';
+        changePdfButton.textContent = 'Change PDF';
       }
+    }
+
+    function showUploadError(text) {
+      uploadMessage.textContent = text;
+      uploadStrip.textContent = text;
+      uploadStrip.hidden = currentScreen !== 'page';
+    }
+
+    function describeUploadError(status) {
+      if (status === 413) {
+        return 'Must be under 25 MB';
+      }
+      if (status === 400) {
+        return "That's not a PDF";
+      }
+      if (status === 429) {
+        return 'Too many uploads. Wait a few minutes.';
+      }
+      if (status === 507) {
+        return 'No space left. Try later.';
+      }
+      return 'Upload failed. Check your connection.';
+    }
+
+    async function uploadPdf(file) {
       if (file.size > MAX_PDF_SIZE) {
-        uploadMessage.textContent = 'PDF must be under 25 MB';
+        showUploadError('Must be under 25 MB');
         return;
       }
 
-      uploadButton.disabled = true;
-      uploadMessage.textContent = 'Uploading…';
+      setUploading(true);
       try {
         const teacherToken = localStorage.getItem('teacherToken:' + currentRoomCode);
         const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
@@ -486,26 +876,54 @@
           },
           body: file,
         });
-        const data = await response.json();
         if (response.ok) {
-          uploadMessage.textContent = 'Uploaded ' + file.name + ' (version ' + data.version + ')';
+          uploadMessage.textContent = 'Up to 25 MB';
+          uploadStrip.hidden = true;
+          hideMessage();
+          showScreen('page');
         } else {
-          uploadMessage.textContent = data.error;
+          showUploadError(describeUploadError(response.status));
         }
       } catch (error) {
-        uploadMessage.textContent = 'Upload failed, check your connection';
+        showUploadError('Upload failed. Check your connection.');
       }
-      uploadButton.disabled = false;
+      setUploading(false);
+    }
+
+    chooseFileButton.addEventListener('click', () => pdfInput.click());
+    changePdfButton.addEventListener('click', () => pdfInput.click());
+
+    pdfInput.addEventListener('change', () => {
+      const file = pdfInput.files[0];
+      pdfInput.value = '';
+      if (!file) {
+        return;
+      }
+      if (hasPdf() && !confirm("Change PDF? This clears everyone's writing.")) {
+        return;
+      }
+      uploadPdf(file);
     });
+
+    function copyWithoutClipboardApi(text) {
+      const box = document.createElement('textarea');
+      box.value = text;
+      document.body.appendChild(box);
+      box.select();
+      document.execCommand('copy');
+      box.remove();
+    }
 
     copyButton.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(joinLinkInput.value);
-        copyMessage.textContent = 'Copied';
+        await navigator.clipboard.writeText(currentJoinUrl);
       } catch (error) {
-        joinLinkInput.select();
-        copyMessage.textContent = 'Press Cmd/Ctrl+C to copy';
+        copyWithoutClipboardApi(currentJoinUrl);
       }
+      copyButton.textContent = 'Copied';
+      setTimeout(() => {
+        copyButton.textContent = 'Copy link';
+      }, 2000);
     });
 
     const savedCode = location.hash.slice(1);
