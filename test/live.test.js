@@ -13,7 +13,7 @@ function welcome(role, pdfVersion) {
     type: 'welcome',
     role: role,
     pdfVersion: pdfVersion,
-    settings: { freeScroll: true },
+    settings: { freeScroll: true, studentsCanWrite: true },
     position: { page: 1, offset: 0 },
     ink: {},
     spotlight: null,
@@ -231,7 +231,7 @@ test('teacher controls free scroll and students follow the teacher position', as
   }
 
   teacherSends({ type: 'settings', freeScroll: false });
-  const lockedMessage = { type: 'settings', settings: { freeScroll: false } };
+  const lockedMessage = { type: 'settings', settings: { freeScroll: false, studentsCanWrite: true } };
   assert.deepStrictEqual(await student.nextMessage(), lockedMessage);
   assert.deepStrictEqual(await teacher.nextMessage(), lockedMessage);
 
@@ -250,11 +250,11 @@ test('teacher controls free scroll and students follow the teacher position', as
 
   const lateStudent = await connectAs(room.code, ada.studentToken);
   const lateWelcome = await lateStudent.nextMessage();
-  assert.deepStrictEqual(lateWelcome.settings, { freeScroll: false });
+  assert.deepStrictEqual(lateWelcome.settings, { freeScroll: false, studentsCanWrite: true });
   assert.deepStrictEqual(lateWelcome.position, { page: 4, offset: 0 });
 
   teacherSends({ type: 'settings', freeScroll: true });
-  assert.deepStrictEqual(await student.nextMessage(), { type: 'settings', settings: { freeScroll: true } });
+  assert.deepStrictEqual(await student.nextMessage(), { type: 'settings', settings: { freeScroll: true, studentsCanWrite: true } });
 });
 
 test('teacher ink goes to everyone, student ink only to that student and the teacher', async (t) => {

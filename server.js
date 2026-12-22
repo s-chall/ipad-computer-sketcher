@@ -84,7 +84,7 @@ function createRoom() {
     connections: new Set(),
     pdfVersion: 0,
     pdfSize: 0,
-    settings: { freeScroll: true },
+    settings: { freeScroll: true, studentsCanWrite: true },
     teacherPosition: { page: 1, offset: 0 },
     ink: new Map(),
     inkLayerPoints: new Map(),
@@ -706,6 +706,22 @@ function rejectStroke(connection, layerId, existingStroke, id) {
   sendMessage(connection.socket, { type: 'ink-full', id: id });
 }
 
+function isWritingLocked(connection) {
+  return connection.role === 'student' && !connection.room.settings.studentsCanWrite;
+}
+
+function refuseLockedInk(connection) {
+  if (connection.toldWritingLocked) {
+    return;
+  }
+  connection.toldWritingLocked = true;
+  let ink = [];
+  if (connection.room.ink.has(connection.studentId)) {
+    ink = connection.room.ink.get(connection.studentId);
+  }
+  sendMessage(connection.socket, { type: 'ink-locked', ink: ink });
+}
+
 function findStudentById(room, studentId) {
   for (const student of room.students.values()) {
     if (student.id === studentId) {
@@ -901,6 +917,10 @@ function handleStroke(connection, message) {
   if (!isForCurrentPdf(room, message)) {
     return;
   }
+  if (isWritingLocked(connection)) {
+    refuseLockedInk(connection);
+    return;
+  }
   if (!isValidStroke(message.stroke)) {
     return;
   }
@@ -944,6 +964,10 @@ function handleErase(connection, message) {
   if (!isForCurrentPdf(room, message)) {
     return;
   }
+  if (isWritingLocked(connection)) {
+    refuseLockedInk(connection);
+    return;
+  }
   if (typeof message.id !== 'string' || !STROKE_ID_PATTERN.test(message.id)) {
     return;
   }
@@ -968,6 +992,10 @@ function handleClear(connection, message) {
   if (!isForCurrentPdf(room, message)) {
     return;
   }
+  if (isWritingLocked(connection)) {
+    refuseLockedInk(connection);
+    return;
+  }
 
   const layerId = getLayerId(connection);
   if (!room.ink.has(layerId)) {
@@ -984,8 +1012,21 @@ function handleClear(connection, message) {
 function handleTeacherMessage(connection, message) {
   const room = connection.room;
 
-  if (message.type === 'settings' && typeof message.freeScroll === 'boolean') {
-    room.settings = { freeScroll: message.freeScroll };
+  if (message.type === 'settings') {
+    const hasFreeScroll = typeof message.freeScroll === 'boolean';
+    const hasStudentsCanWrite = typeof message.studentsCanWrite === 'boolean';
+    if (!hasFreeScroll && !hasStudentsCanWrite) {
+      return;
+    }
+    if (hasFreeScroll) {
+      room.settings.freeScroll = message.freeScroll;
+    }
+    if (hasStudentsCanWrite) {
+      room.settings.studentsCanWrite = message.studentsCanWrite;
+      for (const other of room.connections) {
+        other.toldWritingLocked = false;
+      }
+    }
     sendToEveryone(room, { type: 'settings', settings: room.settings });
     return;
   }

@@ -38,6 +38,7 @@
     </div>
     <p>
       <label><input type="checkbox" id="free-scroll-checkbox" checked> Let students scroll freely</label>
+      <label><input type="checkbox" id="students-write-checkbox" checked> Let students write</label>
     </p>
     <h2>Students (<span id="student-count">0</span>) <small id="live-status"></small></h2>
     <ol id="student-list"></ol>
@@ -69,6 +70,7 @@
     const pdfStatus = document.getElementById('pdf-status');
     const pdfPages = document.getElementById('pdf-pages');
     const freeScrollCheckbox = document.getElementById('free-scroll-checkbox');
+    const studentsWriteCheckbox = document.getElementById('students-write-checkbox');
     const undoButton = document.getElementById('undo-button');
     const clearButton = document.getElementById('clear-button');
     const studentSelect = document.getElementById('student-select');
@@ -361,6 +363,7 @@
           ink.loadInk(message.ink, message.pdfVersion);
           liveStatus.textContent = '● live';
           freeScrollCheckbox.checked = message.settings.freeScroll;
+          studentsWriteCheckbox.checked = message.settings.studentsCanWrite;
           lastSentPosition = null;
           applySpotlight(message.spotlight);
           loadPdf(message.pdfVersion);
@@ -370,6 +373,7 @@
         }
         if (message.type === 'settings') {
           freeScrollCheckbox.checked = message.settings.freeScroll;
+          studentsWriteCheckbox.checked = message.settings.studentsCanWrite;
         }
         if (message.type === 'pdf') {
           inkMessage.textContent = '';
@@ -441,6 +445,10 @@
       sendToServer({ type: 'settings', freeScroll: freeScrollCheckbox.checked });
       lastSentPosition = null;
       sendPosition();
+    });
+
+    studentsWriteCheckbox.addEventListener('change', () => {
+      sendToServer({ type: 'settings', studentsCanWrite: studentsWriteCheckbox.checked });
     });
 
     createButton.addEventListener('click', async () => {

@@ -20,6 +20,10 @@ export function setDrawingAllowed(allowed) {
   drawingAllowed = allowed;
 }
 
+export function replaceMyInk(strokes) {
+  replaceLayer(myLayer, strokes);
+}
+
 export function replaceLayer(layer, strokes) {
   removeLayer(layer);
   for (const stroke of strokes) {
@@ -217,6 +221,9 @@ function findMyLastStroke() {
 }
 
 export function undo() {
+  if (!drawingAllowed) {
+    return;
+  }
   const stroke = findMyLastStroke();
   if (stroke === null) {
     return;
@@ -226,6 +233,9 @@ export function undo() {
 }
 
 export function clearMine() {
+  if (!drawingAllowed) {
+    return;
+  }
   removeLayer(myLayer);
   sendOrQueue({ type: 'clear' });
 }
@@ -380,8 +390,18 @@ function listenForDrawing(canvas, pageNumber) {
     sendNewPoints();
   });
 
+  function stopStrokeHere() {
+    currentStroke.points.length = sentPointCount;
+    currentStroke = null;
+    redrawPage(pageNumber);
+  }
+
   canvas.addEventListener('pointermove', (event) => {
     if (currentStroke === null) {
+      return;
+    }
+    if (!drawingAllowed) {
+      stopStrokeHere();
       return;
     }
     let lastIndex = currentStroke.points.length - 2;
@@ -405,6 +425,10 @@ function listenForDrawing(canvas, pageNumber) {
 
   function finishStroke() {
     if (currentStroke === null) {
+      return;
+    }
+    if (!drawingAllowed) {
+      stopStrokeHere();
       return;
     }
     sendNewPoints();

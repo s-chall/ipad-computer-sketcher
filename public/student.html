@@ -11,6 +11,7 @@
     <button type="button" id="clear-button">Clear my ink</button>
     <span id="ink-message"></span>
     <strong id="spotlight-banner" hidden></strong>
+    <strong id="writing-message" hidden>Your teacher has paused writing</strong>
   </div>
   <div id="pdf-pages" style="max-width: 900px"></div>
 
@@ -35,12 +36,23 @@
     const clearButton = document.getElementById('clear-button');
     const inkMessage = document.getElementById('ink-message');
     const spotlightBanner = document.getElementById('spotlight-banner');
+    const writingMessage = document.getElementById('writing-message');
 
     const SNAP_BACK_WAIT_MS = 300;
     let freeScroll = true;
     let teacherPosition = { page: 1, offset: 0 };
     let spotlight = null;
+    let canWrite = true;
     let snapBackTimer = null;
+
+    async function applyWritingLock() {
+      const ink = await inkReady;
+      const allowed = canWrite && spotlight === null;
+      ink.setDrawingAllowed(allowed);
+      undoButton.disabled = !allowed;
+      clearButton.disabled = !allowed;
+      writingMessage.hidden = canWrite;
+    }
 
     function isLocked() {
       return spotlight !== null || !freeScroll;
@@ -76,9 +88,6 @@
         spotlightBanner.hidden = true;
         ink.replaceLayer('spotlight', []);
         ink.showLayers(null);
-        ink.setDrawingAllowed(true);
-        undoButton.disabled = false;
-        clearButton.disabled = false;
       } else {
         if (spotlight.name === null) {
           spotlightBanner.textContent = "Showing a student's work";
@@ -88,10 +97,8 @@
         spotlightBanner.hidden = false;
         ink.replaceLayer('spotlight', spotlight.ink);
         ink.showLayers(['teacher', 'spotlight']);
-        ink.setDrawingAllowed(false);
-        undoButton.disabled = true;
-        clearButton.disabled = true;
       }
+      applyWritingLock();
       applyScrollMode();
     }
 
@@ -218,6 +225,8 @@
         const message = JSON.parse(event.data);
         const ink = await inkReady;
         if (message.type === 'welcome') {
+          canWrite = message.settings.studentsCanWrite;
+          applyWritingLock();
           ink.loadInk(message.ink, message.pdfVersion);
           connectionStatus.textContent = 'Connected';
           if (message.pdfVersion === 0) {
@@ -249,7 +258,12 @@
         }
         if (message.type === 'settings') {
           freeScroll = message.settings.freeScroll;
+          canWrite = message.settings.studentsCanWrite;
+          applyWritingLock();
           applyScrollMode();
+        }
+        if (message.type === 'ink-locked') {
+          ink.replaceMyInk(message.ink);
         }
         if (message.type === 'position') {
           teacherPosition = message.position;
