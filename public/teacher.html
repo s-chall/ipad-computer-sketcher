@@ -12,8 +12,18 @@
       <button id="copy-button">Copy link</button>
       <span id="copy-message" role="status"></span>
     </p>
+    <p>
+      <input type="file" id="pdf-input" accept="application/pdf" aria-label="PDF file">
+      <button id="upload-button">Upload PDF</button>
+      <span id="upload-message" role="status"></span>
+    </p>
+    <p id="pdf-status">No PDF yet</p>
+    <p>
+      <label><input type="checkbox" id="free-scroll-checkbox" checked> Let students scroll freely</label>
+    </p>
     <h2>Students (<span id="student-count">0</span>) <small id="live-status"></small></h2>
     <ol id="student-list"></ol>
+    <div id="pdf-pages" style="max-width: 900px"></div>
   </div>
 
   <p id="error-message" hidden></p>
@@ -30,24 +40,67 @@
     const liveStatus = document.getElementById('live-status');
     const studentList = document.getElementById('student-list');
     const errorMessage = document.getElementById('error-message');
+    const pdfInput = document.getElementById('pdf-input');
+    const uploadButton = document.getElementById('upload-button');
+    const uploadMessage = document.getElementById('upload-message');
+
+    const pdfStatus = document.getElementById('pdf-status');
+    const pdfPages = document.getElementById('pdf-pages');
+    const freeScrollCheckbox = document.getElementById('free-scroll-checkbox');
+
+    const POSITION_SEND_EVERY_MS = 150;
+    let currentSocket = null;
+    let lastSentPosition = null;
+    let positionTimer = null;
+    const MAX_PDF_SIZE = 25 * 1024 * 1024;
+    let currentRoomCode = null;
 
     function showError(text) {
       errorMessage.textContent = text;
       errorMessage.hidden = false;
     }
 
-    function wait(ms) {
-      return new Promise((resolve) => setTimeout(resolve, ms));
-    }
-
     function showRoom(code, joinUrl) {
+      currentRoomCode = code;
       createButton.hidden = true;
       roomCodeText.textContent = code;
       qrImage.src = '/api/rooms/' + code + '/qr.svg';
       joinLinkInput.value = joinUrl;
       roomSection.hidden = false;
       location.hash = code;
-      watchStudentList(code);
+      connect(code);
+    }
+
+    let latestPdfVersion = 0;
+
+    async function loadPdf(version) {
+      if (version <= latestPdfVersion) {
+        return;
+      }
+      latestPdfVersion = version;
+      pdfStatus.textContent = 'Loading PDF…';
+
+      try {
+        const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
+          headers: { authorization: 'Bearer ' + localStorage.getItem('teacherToken:' + currentRoomCode) },
+        });
+        if (!response.ok) {
+          pdfStatus.textContent = 'Could not load the PDF';
+          return;
+        }
+        const downloadedVersion = Number(response.headers.get('x-pdf-version'));
+        const pdfBytes = await response.arrayBuffer();
+        if (downloadedVersion < latestPdfVersion) {
+          return;
+        }
+        const viewer = await import('/pdf-viewer.js');
+        const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
+        if (pageCount !== undefined) {
+          pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
+        }
+      } catch (error) {
+        pdfStatus.textContent = 'Could not open this PDF. It may be damaged or password-protected. Try exporting it again and uploading the new copy.';
+      }
     }
 
     function showStudents(students) {
@@ -55,55 +108,98 @@
       studentList.innerHTML = '';
       for (const student of students) {
         const item = document.createElement('li');
-        item.textContent = student.name;
+        if (student.online) {
+          item.textContent = student.name + ' (online)';
+        } else {
+          item.textContent = student.name + ' (offline)';
+        }
         studentList.appendChild(item);
       }
     }
 
-    async function readStudentUpdates(response) {
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
+    function getSocketUrl() {
+      if (location.protocol === 'https:') {
+        return 'wss://' + location.host + '/ws';
+      }
+      return 'ws://' + location.host + '/ws';
+    }
 
-      while (true) {
-        const result = await reader.read();
-        if (result.done) {
+    function connect(code) {
+      const teacherToken = localStorage.getItem('teacherToken:' + code);
+      const socket = new WebSocket(getSocketUrl());
+      currentSocket = socket;
+
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ type: 'hello', room: code, token: teacherToken }));
+      });
+
+      socket.addEventListener('message', (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'welcome') {
+          liveStatus.textContent = '● live';
+          freeScrollCheckbox.checked = message.settings.freeScroll;
+          lastSentPosition = null;
+          loadPdf(message.pdfVersion);
+        }
+        if (message.type === 'settings') {
+          freeScrollCheckbox.checked = message.settings.freeScroll;
+        }
+        if (message.type === 'pdf') {
+          loadPdf(message.version);
+        }
+        if (message.type === 'roster') {
+          showStudents(message.students);
+        }
+      });
+
+      socket.addEventListener('close', (event) => {
+        if (event.code === 4001 || event.code === 4004) {
+          liveStatus.textContent = '';
+          showError('This room no longer exists or you are not its teacher.');
           return;
         }
-        buffer = buffer + result.value;
-
-        let endOfMessage = buffer.indexOf('\n\n');
-        while (endOfMessage !== -1) {
-          const message = buffer.slice(0, endOfMessage);
-          buffer = buffer.slice(endOfMessage + 2);
-          if (message.startsWith('data: ')) {
-            const students = JSON.parse(message.slice('data: '.length));
-            showStudents(students);
-          }
-          endOfMessage = buffer.indexOf('\n\n');
-        }
-      }
-    }
-
-    async function watchStudentList(code) {
-      const teacherToken = localStorage.getItem('teacherToken:' + code);
-
-      while (true) {
-        try {
-          const response = await fetch('/api/rooms/' + code + '/roster', {
-            headers: { authorization: 'Bearer ' + teacherToken },
-          });
-          if (response.status === 401 || response.status === 404) {
-            showError('This room no longer exists or you are not its teacher.');
-            return;
-          }
-          liveStatus.textContent = '● live';
-          await readStudentUpdates(response);
-        } catch (error) {
-        }
         liveStatus.textContent = 'reconnecting…';
-        await wait(2000);
+        setTimeout(() => connect(code), 2000);
+      });
+    }
+
+    function sendToServer(message) {
+      if (currentSocket !== null && currentSocket.readyState === WebSocket.OPEN) {
+        currentSocket.send(JSON.stringify(message));
       }
     }
+
+    async function sendPosition() {
+      const viewer = await import('/pdf-viewer.js');
+      const position = viewer.getPosition();
+      if (position === null) {
+        return;
+      }
+      const isSameAsLast = lastSentPosition !== null
+        && lastSentPosition.page === position.page
+        && lastSentPosition.offset === position.offset;
+      if (isSameAsLast) {
+        return;
+      }
+      sendToServer({ type: 'position', page: position.page, offset: position.offset });
+      lastSentPosition = position;
+    }
+
+    window.addEventListener('scroll', () => {
+      if (positionTimer !== null) {
+        return;
+      }
+      positionTimer = setTimeout(() => {
+        positionTimer = null;
+        sendPosition();
+      }, POSITION_SEND_EVERY_MS);
+    });
+
+    freeScrollCheckbox.addEventListener('change', () => {
+      sendToServer({ type: 'settings', freeScroll: freeScrollCheckbox.checked });
+      lastSentPosition = null;
+      sendPosition();
+    });
 
     createButton.addEventListener('click', async () => {
       const response = await fetch('/api/rooms', { method: 'POST' });
@@ -115,6 +211,41 @@
       localStorage.setItem('teacherToken:' + data.code, data.teacherToken);
       localStorage.setItem('joinUrl:' + data.code, data.joinUrl);
       showRoom(data.code, data.joinUrl);
+    });
+
+    uploadButton.addEventListener('click', async () => {
+      const file = pdfInput.files[0];
+      if (!file) {
+        uploadMessage.textContent = 'Choose a PDF first';
+        return;
+      }
+      if (file.size > MAX_PDF_SIZE) {
+        uploadMessage.textContent = 'PDF must be under 25 MB';
+        return;
+      }
+
+      uploadButton.disabled = true;
+      uploadMessage.textContent = 'Uploading…';
+      try {
+        const teacherToken = localStorage.getItem('teacherToken:' + currentRoomCode);
+        const response = await fetch('/api/rooms/' + currentRoomCode + '/pdf', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + teacherToken,
+            'content-type': 'application/pdf',
+          },
+          body: file,
+        });
+        const data = await response.json();
+        if (response.ok) {
+          uploadMessage.textContent = 'Uploaded ' + file.name + ' (version ' + data.version + ')';
+        } else {
+          uploadMessage.textContent = data.error;
+        }
+      } catch (error) {
+        uploadMessage.textContent = 'Upload failed, check your connection';
+      }
+      uploadButton.disabled = false;
     });
 
     copyButton.addEventListener('click', async () => {

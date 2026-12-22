@@ -3,6 +3,10 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Join room</title></head>
 <body>
   <p id="status-message">Loading…</p>
+  <p id="connection-status"></p>
+  <p id="pdf-status"></p>
+  <p id="follow-message" hidden>Following your teacher</p>
+  <div id="pdf-pages" style="max-width: 900px"></div>
 
   <form id="join-form" hidden>
     <label>Your name <input id="name-input" required maxlength="40" autocomplete="off"></label>
@@ -16,14 +20,139 @@
     const joinForm = document.getElementById('join-form');
     const nameInput = document.getElementById('name-input');
     const errorMessage = document.getElementById('error-message');
+    const connectionStatus = document.getElementById('connection-status');
+    const pdfStatus = document.getElementById('pdf-status');
+    const pdfPages = document.getElementById('pdf-pages');
+    const followMessage = document.getElementById('follow-message');
+
+    const SNAP_BACK_WAIT_MS = 300;
+    let freeScroll = true;
+    let teacherPosition = { page: 1, offset: 0 };
+    let snapBackTimer = null;
+
+    async function followTeacher() {
+      if (freeScroll) {
+        return;
+      }
+      const viewer = await import('/pdf-viewer.js');
+      viewer.scrollToPosition(teacherPosition);
+    }
+
+    function applyScrollMode() {
+      if (freeScroll) {
+        document.documentElement.style.overflow = '';
+        followMessage.hidden = true;
+      } else {
+        document.documentElement.style.overflow = 'hidden';
+        followMessage.hidden = false;
+        followTeacher();
+      }
+    }
+
+    window.addEventListener('scroll', () => {
+      if (freeScroll) {
+        return;
+      }
+      clearTimeout(snapBackTimer);
+      snapBackTimer = setTimeout(followTeacher, SNAP_BACK_WAIT_MS);
+    });
 
     const pathParts = location.pathname.split('/');
     const roomCode = pathParts[pathParts.length - 1].toUpperCase();
     const tokenKey = 'studentToken:' + roomCode;
 
+    function getSocketUrl() {
+      if (location.protocol === 'https:') {
+        return 'wss://' + location.host + '/ws';
+      }
+      return 'ws://' + location.host + '/ws';
+    }
+
+    let latestPdfVersion = 0;
+
+    async function loadPdf(version) {
+      if (version <= latestPdfVersion) {
+        return;
+      }
+      latestPdfVersion = version;
+      pdfStatus.textContent = 'Loading PDF…';
+
+      try {
+        const response = await fetch('/api/rooms/' + roomCode + '/pdf', {
+          headers: { authorization: 'Bearer ' + localStorage.getItem(tokenKey) },
+        });
+        if (!response.ok) {
+          pdfStatus.textContent = 'Could not load the PDF';
+          return;
+        }
+        const downloadedVersion = Number(response.headers.get('x-pdf-version'));
+        const pdfBytes = await response.arrayBuffer();
+        if (downloadedVersion < latestPdfVersion) {
+          return;
+        }
+        const viewer = await import('/pdf-viewer.js');
+        const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
+        if (pageCount !== undefined) {
+          pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
+          followTeacher();
+        }
+      } catch (error) {
+        pdfStatus.textContent = 'Could not open the PDF. Let your teacher know.';
+      }
+    }
+
+    function connect() {
+      const studentToken = localStorage.getItem(tokenKey);
+      const socket = new WebSocket(getSocketUrl());
+
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ type: 'hello', room: roomCode, token: studentToken }));
+      });
+
+      socket.addEventListener('message', (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'welcome') {
+          connectionStatus.textContent = 'Connected';
+          if (message.pdfVersion === 0) {
+            pdfStatus.textContent = 'Waiting for your teacher to share a PDF';
+          }
+          freeScroll = message.settings.freeScroll;
+          teacherPosition = message.position;
+          applyScrollMode();
+          loadPdf(message.pdfVersion);
+        }
+        if (message.type === 'pdf') {
+          loadPdf(message.version);
+        }
+        if (message.type === 'settings') {
+          freeScroll = message.settings.freeScroll;
+          applyScrollMode();
+        }
+        if (message.type === 'position') {
+          teacherPosition = message.position;
+          followTeacher();
+        }
+      });
+
+      socket.addEventListener('close', (event) => {
+        if (event.code === 4001 || event.code === 4004) {
+          localStorage.removeItem(tokenKey);
+          connectionStatus.textContent = 'This room has ended. Reload the page to join again.';
+          return;
+        }
+        if (event.code === 4005) {
+          connectionStatus.textContent = 'This room is full right now. Trying again…';
+        } else {
+          connectionStatus.textContent = 'Reconnecting…';
+        }
+        setTimeout(connect, 2000);
+      });
+    }
+
     function showJoined(student) {
       joinForm.hidden = true;
       statusMessage.textContent = 'Joined room ' + roomCode + ' as ' + student.name;
+      connect();
     }
 
     async function tryRejoin() {

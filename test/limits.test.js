@@ -36,7 +36,7 @@ test('room limits, cleanup, rate limit and headers', async (t) => {
 
   const watchedData = await (await createRoom()).json();
   const watchedRoom = rooms.get(watchedData.code);
-  watchedRoom.teacherConnections.add({});
+  watchedRoom.connections.add({ role: 'teacher' });
 
   removeOldRooms(Date.now() + ROOM_IDLE_MS + 1);
   assert.strictEqual(rooms.has(data.code), false);

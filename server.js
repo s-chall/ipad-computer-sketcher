@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const QRCode = require('qrcode');
+const { WebSocketServer } = require('ws');
 
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 6;
@@ -10,12 +11,38 @@ const MAX_NAME_LENGTH = 40;
 const MAX_ROOMS = 5000;
 const MAX_STUDENTS = 200;
 const MAX_BODY_SIZE = 1024;
+const MAX_PDF_SIZE = 25 * 1024 * 1024;
+const MAX_TOTAL_PDF_SIZE = 5 * 1024 * 1024 * 1024;
+const MAX_UPLOADS_PER_ROOM = 20;
+const MAX_CONNECTIONS_PER_ROOM = 400;
+const MAX_MESSAGES_PER_CONNECTION = 100;
+const UPLOADED_FILE_PATTERN = /^[A-Z2-9]{6}\.pdf(\.[0-9a-f-]+\.tmp)?$/;
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
+const PDFJS_DIR = path.join(__dirname, 'node_modules', 'pdfjs-dist');
+const PDFJS_FOLDERS = {
+  build: path.join(PDFJS_DIR, 'legacy', 'build'),
+  cmaps: path.join(PDFJS_DIR, 'cmaps'),
+  standard_fonts: path.join(PDFJS_DIR, 'standard_fonts'),
+  wasm: path.join(PDFJS_DIR, 'wasm'),
+  iccs: path.join(PDFJS_DIR, 'iccs'),
+};
+const CONTENT_TYPES = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.wasm': 'application/wasm',
+};
 
 const ONE_MINUTE = 60 * 1000;
 const ONE_HOUR = 60 * ONE_MINUTE;
 const ROOM_IDLE_MS = 12 * ONE_HOUR;
 const CLEANUP_EVERY_MS = 10 * ONE_MINUTE;
-const PING_EVERY_MS = 25 * 1000;
+const PING_EVERY_MS = 30 * 1000;
+const HELLO_TIMEOUT_MS = 5 * 1000;
+const MAX_MESSAGE_SIZE = 16 * 1024;
+const MAX_PAGE_NUMBER = 10000;
+const TEN_SECONDS = 10 * 1000;
+const TEN_MINUTES = 10 * ONE_MINUTE;
 
 const rooms = new Map();
 const requestCounts = new Map();
@@ -45,17 +72,33 @@ function createRoom() {
     createdAt: now,
     lastActive: now,
     students: new Map(),
-    teacherConnections: new Set(),
+    connections: new Set(),
+    pdfVersion: 0,
+    pdfSize: 0,
+    settings: { freeScroll: true },
+    teacherPosition: { page: 1, offset: 0 },
   };
   rooms.set(room.code, room);
   return room;
 }
 
+function isTeacherConnected(room) {
+  for (const connection of room.connections) {
+    if (connection.role === 'teacher') {
+      return true;
+    }
+  }
+  return false;
+}
+
 function removeOldRooms(now = Date.now()) {
   for (const [code, room] of rooms) {
-    const teacherIsWatching = room.teacherConnections.size > 0;
     const idleTime = now - room.lastActive;
-    if (!teacherIsWatching && idleTime > ROOM_IDLE_MS) {
+    if (!isTeacherConnected(room) && idleTime > ROOM_IDLE_MS) {
+      for (const connection of room.connections) {
+        connection.socket.close(4004, 'Room closed');
+      }
+      deletePdf(code);
       rooms.delete(code);
     }
   }
@@ -133,8 +176,8 @@ function getBearerToken(req) {
   return header.slice('Bearer '.length);
 }
 
-function isTeacher(req, room) {
-  const given = Buffer.from(getBearerToken(req));
+function isTeacherToken(room, token) {
+  const given = Buffer.from(token);
   const real = Buffer.from(room.teacherToken);
   if (given.length !== real.length) {
     return false;
@@ -147,12 +190,55 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function sendHtmlFile(res, fileName) {
-  res.writeHead(200, { 'content-type': 'text/html' });
-  const filePath = path.join(__dirname, 'public', fileName);
+function getContentType(filePath) {
+  const extension = path.extname(filePath);
+  const contentType = CONTENT_TYPES[extension];
+  if (contentType) {
+    return contentType;
+  }
+  return 'application/octet-stream';
+}
+
+function sendFile(res, filePath, headers) {
   const stream = fs.createReadStream(filePath);
-  stream.on('error', () => res.end());
-  stream.pipe(res);
+
+  stream.on('open', () => {
+    res.writeHead(200, headers);
+    stream.pipe(res);
+  });
+
+  stream.on('error', () => {
+    if (res.headersSent) {
+      res.destroy();
+    } else {
+      sendJson(res, 404, { error: 'Not found' });
+    }
+  });
+}
+
+function sendPublicFile(res, fileName) {
+  const filePath = path.join(__dirname, 'public', fileName);
+  sendFile(res, filePath, { 'content-type': getContentType(filePath) });
+}
+
+function handlePdfjsFile(res, pathname) {
+  const parts = pathname.split('/');
+  if (parts.length !== 5) {
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
+  const folder = PDFJS_FOLDERS[parts[3]];
+  const fileName = parts[4];
+  const isSafeFileName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(fileName);
+  if (!Object.hasOwn(PDFJS_FOLDERS, parts[3]) || !isSafeFileName) {
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
+  const filePath = path.join(folder, fileName);
+  sendFile(res, filePath, {
+    'content-type': getContentType(filePath),
+    'cache-control': 'public, max-age=86400',
+  });
 }
 
 async function readJsonBody(req) {
@@ -166,14 +252,119 @@ async function readJsonBody(req) {
   return JSON.parse(body);
 }
 
-function sendRosterTo(connection, room) {
-  const students = Array.from(room.students.values());
-  connection.write('data: ' + JSON.stringify(students) + '\n\n');
+async function readPdfBody(req) {
+  const chunks = [];
+  let totalSize = 0;
+  for await (const chunk of req) {
+    totalSize = totalSize + chunk.length;
+    if (totalSize > MAX_PDF_SIZE) {
+      throw new Error('PDF too large');
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
-function sendRosterToTeacher(room) {
-  for (const connection of room.teacherConnections) {
-    sendRosterTo(connection, room);
+function looksLikePdf(fileBytes) {
+  const start = fileBytes.subarray(0, 1024);
+  return start.indexOf('%PDF-') !== -1;
+}
+
+function getPdfPath(code) {
+  return path.join(UPLOAD_DIR, code + '.pdf');
+}
+
+async function savePdf(code, fileBytes) {
+  await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+  const finalPath = getPdfPath(code);
+  const tempPath = finalPath + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    await fs.promises.writeFile(tempPath, fileBytes);
+    await fs.promises.rename(tempPath, finalPath);
+  } catch (error) {
+    await fs.promises.rm(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function deletePdf(code) {
+  try {
+    fs.rmSync(getPdfPath(code), { force: true });
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function deleteLeftoverUploads() {
+  let fileNames;
+  try {
+    fileNames = fs.readdirSync(UPLOAD_DIR);
+  } catch (error) {
+    return;
+  }
+  for (const fileName of fileNames) {
+    if (UPLOADED_FILE_PATTERN.test(fileName)) {
+      fs.rmSync(path.join(UPLOAD_DIR, fileName), { force: true });
+    }
+  }
+}
+
+function hasRoomForPdf(room, newSize) {
+  let totalSize = 0;
+  for (const otherRoom of rooms.values()) {
+    if (otherRoom !== room) {
+      totalSize = totalSize + otherRoom.pdfSize;
+    }
+  }
+  return totalSize + newSize <= MAX_TOTAL_PDF_SIZE;
+}
+
+function isStudentOnline(room, studentId) {
+  for (const connection of room.connections) {
+    if (connection.studentId === studentId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getRoster(room) {
+  const roster = [];
+  for (const student of room.students.values()) {
+    roster.push({
+      id: student.id,
+      name: student.name,
+      joinedAt: student.joinedAt,
+      online: isStudentOnline(room, student.id),
+    });
+  }
+  return roster;
+}
+
+function sendMessage(socket, message) {
+  socket.send(JSON.stringify(message));
+}
+
+function sendToEveryone(room, message) {
+  for (const connection of room.connections) {
+    sendMessage(connection.socket, message);
+  }
+}
+
+function sendToStudents(room, message) {
+  for (const connection of room.connections) {
+    if (connection.role === 'student') {
+      sendMessage(connection.socket, message);
+    }
+  }
+}
+
+function sendRosterToTeachers(room) {
+  const message = { type: 'roster', students: getRoster(room) };
+  for (const connection of room.connections) {
+    if (connection.role === 'teacher') {
+      sendMessage(connection.socket, message);
+    }
   }
 }
 
@@ -239,13 +430,77 @@ async function handleJoin(req, res, room) {
   const studentToken = makeToken();
   room.students.set(studentToken, student);
   room.lastActive = Date.now();
-  sendRosterToTeacher(room);
+  sendRosterToTeachers(room);
 
   sendJson(res, 201, {
     id: student.id,
     name: student.name,
     joinedAt: student.joinedAt,
     studentToken: studentToken,
+  });
+}
+
+async function handleUploadPdf(req, res, room) {
+  if (!isTeacherToken(room, getBearerToken(req))) {
+    return sendJson(res, 401, { error: 'Teacher only' });
+  }
+
+  if (isRateLimited('upload:' + room.code, MAX_UPLOADS_PER_ROOM, TEN_MINUTES)) {
+    return sendJson(res, 429, { error: 'Too many uploads, wait a few minutes' });
+  }
+
+  const tooLargeMessage = { error: 'PDF must be under ' + MAX_PDF_SIZE / (1024 * 1024) + ' MB' };
+  const declaredSize = Number(req.headers['content-length']);
+  if (declaredSize > MAX_PDF_SIZE) {
+    res.setHeader('connection', 'close');
+    return sendJson(res, 413, tooLargeMessage);
+  }
+
+  let fileBytes;
+  try {
+    fileBytes = await readPdfBody(req);
+  } catch (error) {
+    res.setHeader('connection', 'close');
+    return sendJson(res, 413, tooLargeMessage);
+  }
+
+  if (!looksLikePdf(fileBytes)) {
+    return sendJson(res, 400, { error: 'That file is not a PDF' });
+  }
+  if (!hasRoomForPdf(room, fileBytes.length)) {
+    return sendJson(res, 507, { error: 'The server is out of space, try again later' });
+  }
+
+  await savePdf(room.code, fileBytes);
+  room.pdfVersion = room.pdfVersion + 1;
+  room.pdfSize = fileBytes.length;
+  room.lastActive = Date.now();
+  room.teacherPosition = { page: 1, offset: 0 };
+  sendToEveryone(room, { type: 'pdf', version: room.pdfVersion });
+  sendToStudents(room, { type: 'position', position: room.teacherPosition });
+
+  sendJson(res, 201, { version: room.pdfVersion, size: room.pdfSize });
+}
+
+function isInRoom(room, token) {
+  if (isTeacherToken(room, token)) {
+    return true;
+  }
+  return room.students.has(token);
+}
+
+function handleDownloadPdf(req, res, room) {
+  if (!isInRoom(room, getBearerToken(req))) {
+    return sendJson(res, 401, { error: 'Join the room first' });
+  }
+  if (room.pdfVersion === 0) {
+    return sendJson(res, 404, { error: 'No PDF uploaded yet' });
+  }
+
+  sendFile(res, getPdfPath(room.code), {
+    'content-type': 'application/pdf',
+    'cache-control': 'private, no-store',
+    'x-pdf-version': String(room.pdfVersion),
   });
 }
 
@@ -258,32 +513,6 @@ function handleWhoAmI(req, res, room) {
   sendJson(res, 200, student);
 }
 
-function handleRoster(req, res, room) {
-  if (!isTeacher(req, room)) {
-    return sendJson(res, 401, { error: 'Teacher only' });
-  }
-
-  res.writeHead(200, {
-    'content-type': 'text/event-stream',
-    'cache-control': 'no-cache',
-    'x-accel-buffering': 'no',
-  });
-
-  room.teacherConnections.add(res);
-  room.lastActive = Date.now();
-  sendRosterTo(res, room);
-
-  const pingTimer = setInterval(() => {
-    res.write(': ping\n\n');
-  }, PING_EVERY_MS);
-
-  req.on('close', () => {
-    clearInterval(pingTimer);
-    room.teacherConnections.delete(res);
-    room.lastActive = Date.now();
-  });
-}
-
 async function handleRequest(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const method = req.method;
@@ -293,10 +522,16 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, rooms: rooms.size });
   }
   if (method === 'GET' && pathname === '/') {
-    return sendHtmlFile(res, 'teacher.html');
+    return sendPublicFile(res, 'teacher.html');
   }
   if (method === 'GET' && /^\/j\/[A-Za-z0-9]+$/.test(pathname)) {
-    return sendHtmlFile(res, 'student.html');
+    return sendPublicFile(res, 'student.html');
+  }
+  if (method === 'GET' && pathname === '/pdf-viewer.js') {
+    return sendPublicFile(res, 'pdf-viewer.js');
+  }
+  if (method === 'GET' && pathname.startsWith('/vendor/pdfjs/')) {
+    return handlePdfjsFile(res, pathname);
   }
   if (method === 'POST' && pathname === '/api/rooms') {
     return handleCreateRoom(req, res);
@@ -324,11 +559,14 @@ async function handleRequest(req, res) {
   if (method === 'POST' && action === 'join') {
     return handleJoin(req, res, room);
   }
+  if (method === 'GET' && action === 'pdf') {
+    return handleDownloadPdf(req, res, room);
+  }
+  if (method === 'POST' && action === 'pdf') {
+    return handleUploadPdf(req, res, room);
+  }
   if (method === 'GET' && action === 'me') {
     return handleWhoAmI(req, res, room);
-  }
-  if (method === 'GET' && action === 'roster') {
-    return handleRoster(req, res, room);
   }
 
   sendJson(res, 404, { error: 'Not found' });
@@ -351,12 +589,158 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function handleHello(socket, message) {
+  if (message === null || typeof message !== 'object' || message.type !== 'hello') {
+    return null;
+  }
+  if (typeof message.room !== 'string' || typeof message.token !== 'string') {
+    return null;
+  }
+
+  const room = rooms.get(message.room.toUpperCase());
+  if (!room) {
+    return null;
+  }
+
+  let connection;
+  if (isTeacherToken(room, message.token)) {
+    connection = { socket: socket, room: room, role: 'teacher', studentId: null };
+  } else {
+    const student = room.students.get(message.token);
+    if (!student) {
+      return null;
+    }
+    connection = { socket: socket, room: room, role: 'student', studentId: student.id };
+  }
+
+  if (room.connections.size >= MAX_CONNECTIONS_PER_ROOM) {
+    socket.close(4005, 'Too many connections in this room');
+    return null;
+  }
+
+  room.connections.add(connection);
+  room.lastActive = Date.now();
+  sendMessage(socket, {
+    type: 'welcome',
+    role: connection.role,
+    pdfVersion: room.pdfVersion,
+    settings: room.settings,
+    position: room.teacherPosition,
+  });
+  sendRosterToTeachers(room);
+  return connection;
+}
+
+function isValidPosition(message) {
+  if (!Number.isInteger(message.page) || message.page < 1 || message.page > MAX_PAGE_NUMBER) {
+    return false;
+  }
+  if (typeof message.offset !== 'number' || !(message.offset >= 0 && message.offset <= 1)) {
+    return false;
+  }
+  return true;
+}
+
+function handleTeacherMessage(connection, message) {
+  const room = connection.room;
+
+  if (message.type === 'settings' && typeof message.freeScroll === 'boolean') {
+    room.settings = { freeScroll: message.freeScroll };
+    sendToEveryone(room, { type: 'settings', settings: room.settings });
+    return;
+  }
+
+  if (message.type === 'position' && isValidPosition(message)) {
+    room.teacherPosition = { page: message.page, offset: message.offset };
+    sendToStudents(room, { type: 'position', position: room.teacherPosition });
+  }
+}
+
+function handleMessage(connection, message) {
+  if (message === null || typeof message !== 'object') {
+    return;
+  }
+  if (connection.role === 'teacher') {
+    handleTeacherMessage(connection, message);
+  }
+}
+
+function handleDisconnect(connection) {
+  const room = connection.room;
+  room.connections.delete(connection);
+  room.lastActive = Date.now();
+  sendRosterToTeachers(room);
+}
+
+const socketServer = new WebSocketServer({ server: server, path: '/ws', maxPayload: MAX_MESSAGE_SIZE });
+
+socketServer.on('connection', (socket) => {
+  let connection = null;
+  const socketId = crypto.randomUUID();
+  socket.isAlive = true;
+
+  const helloTimer = setTimeout(() => {
+    socket.close(4000, 'No hello received');
+  }, HELLO_TIMEOUT_MS);
+
+  socket.on('pong', () => {
+    socket.isAlive = true;
+  });
+
+  socket.on('message', (data) => {
+    if (isRateLimited('socket:' + socketId, MAX_MESSAGES_PER_CONNECTION, TEN_SECONDS)) {
+      socket.close(4008, 'Too many messages');
+      return;
+    }
+
+    let message;
+    try {
+      message = JSON.parse(data);
+    } catch (error) {
+      socket.close(4000, 'Bad message');
+      return;
+    }
+
+    if (connection === null) {
+      clearTimeout(helloTimer);
+      connection = handleHello(socket, message);
+      if (connection === null && socket.readyState === socket.OPEN) {
+        socket.close(4001, 'Not allowed in this room');
+      }
+      return;
+    }
+
+    handleMessage(connection, message);
+  });
+
+  socket.on('close', () => {
+    clearTimeout(helloTimer);
+    requestCounts.delete('socket:' + socketId);
+    if (connection !== null) {
+      handleDisconnect(connection);
+    }
+  });
+});
+
+function checkConnectionsAreAlive() {
+  for (const socket of socketServer.clients) {
+    if (!socket.isAlive) {
+      socket.terminate();
+      continue;
+    }
+    socket.isAlive = false;
+    socket.ping();
+  }
+}
+
 if (require.main === module) {
+  deleteLeftoverUploads();
   const port = process.env.PORT || 3000;
   server.listen(port, () => {
     console.log('Server running at http://localhost:' + port);
   });
   setInterval(removeOldRooms, CLEANUP_EVERY_MS);
+  setInterval(checkConnectionsAreAlive, PING_EVERY_MS);
 }
 
 module.exports = {
@@ -366,5 +750,12 @@ module.exports = {
   removeOldRooms,
   isRateLimited,
   MAX_STUDENTS,
+  MAX_PDF_SIZE,
+  MAX_TOTAL_PDF_SIZE,
+  MAX_UPLOADS_PER_ROOM,
+  MAX_CONNECTIONS_PER_ROOM,
+  MAX_MESSAGES_PER_CONNECTION,
+  getPdfPath,
+  deleteLeftoverUploads,
   ROOM_IDLE_MS,
 };

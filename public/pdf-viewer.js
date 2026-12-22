@@ -1,0 +1,180 @@
+import * as pdfjsLib from '/vendor/pdfjs/build/pdf.mjs';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/build/pdf.worker.mjs';
+
+const RENDER_DISTANCE = '1500px';
+const RESIZE_WAIT_MS = 300;
+
+let currentLoadingTask = null;
+let currentObserver = null;
+let currentPages = [];
+let resizeTimer = null;
+let loadNumber = 0;
+
+function closeCurrentPdf(container) {
+  if (currentObserver !== null) {
+    currentObserver.disconnect();
+    currentObserver = null;
+  }
+  currentPages = [];
+  if (currentLoadingTask !== null) {
+    currentLoadingTask.destroy();
+    currentLoadingTask = null;
+  }
+  container.innerHTML = '';
+}
+
+function makePageBox(pageNumber, width, height) {
+  const pageBox = document.createElement('div');
+  pageBox.dataset.pageNumber = pageNumber;
+  pageBox.style.width = '100%';
+  pageBox.style.aspectRatio = width + ' / ' + height;
+  pageBox.style.background = 'white';
+  pageBox.style.boxShadow = '0 0 0 1px #ccc';
+  pageBox.style.marginBottom = '12px';
+  return pageBox;
+}
+
+function drawPage(pageInfo) {
+  if (pageInfo.canvas !== null) {
+    return;
+  }
+
+  const pixelRatio = window.devicePixelRatio || 1;
+  const baseViewport = pageInfo.page.getViewport({ scale: 1 });
+  const scale = (pageInfo.box.clientWidth / baseViewport.width) * pixelRatio;
+  const viewport = pageInfo.page.getViewport({ scale: scale });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.display = 'block';
+  pageInfo.box.appendChild(canvas);
+  pageInfo.canvas = canvas;
+  pageInfo.drawnWidth = pageInfo.box.clientWidth;
+
+  pageInfo.renderTask = pageInfo.page.render({
+    canvasContext: canvas.getContext('2d'),
+    viewport: viewport,
+  });
+  pageInfo.renderTask.promise.catch(() => {});
+}
+
+function clearPage(pageInfo) {
+  if (pageInfo.renderTask !== null) {
+    pageInfo.renderTask.cancel();
+    pageInfo.renderTask = null;
+  }
+  if (pageInfo.canvas !== null) {
+    pageInfo.canvas.width = 0;
+    pageInfo.canvas.height = 0;
+    pageInfo.canvas.remove();
+    pageInfo.canvas = null;
+  }
+}
+
+export async function showPdf(container, pdfBytes) {
+  loadNumber = loadNumber + 1;
+  const thisLoad = loadNumber;
+  closeCurrentPdf(container);
+
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(pdfBytes),
+    cMapUrl: '/vendor/pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
+    wasmUrl: '/vendor/pdfjs/wasm/',
+    iccUrl: '/vendor/pdfjs/iccs/',
+    enableScripting: false,
+  });
+  currentLoadingTask = loadingTask;
+
+  let pdfDocument;
+  try {
+    pdfDocument = await loadingTask.promise;
+  } catch (error) {
+    if (thisLoad !== loadNumber) {
+      return;
+    }
+    throw error;
+  }
+  if (thisLoad !== loadNumber) {
+    return;
+  }
+
+  const pages = new Map();
+  for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber++) {
+    const page = await pdfDocument.getPage(pageNumber);
+    if (thisLoad !== loadNumber) {
+      return;
+    }
+    const size = page.getViewport({ scale: 1 });
+    const pageBox = makePageBox(pageNumber, size.width, size.height);
+    container.appendChild(pageBox);
+    const pageInfo = { page: page, box: pageBox, canvas: null, renderTask: null, drawnWidth: 0 };
+    pages.set(pageBox, pageInfo);
+    currentPages.push(pageInfo);
+  }
+
+  currentObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const pageInfo = pages.get(entry.target);
+      if (entry.isIntersecting) {
+        drawPage(pageInfo);
+      } else {
+        clearPage(pageInfo);
+      }
+    }
+  }, { rootMargin: RENDER_DISTANCE });
+
+  for (const pageBox of pages.keys()) {
+    currentObserver.observe(pageBox);
+  }
+
+  return pdfDocument.numPages;
+}
+
+export function getPosition() {
+  for (let i = 0; i < currentPages.length; i++) {
+    const box = currentPages[i].box;
+    const rect = box.getBoundingClientRect();
+    if (rect.bottom > 0) {
+      let offset = -rect.top / rect.height;
+      if (offset < 0) {
+        offset = 0;
+      }
+      if (offset > 1) {
+        offset = 1;
+      }
+      return { page: i + 1, offset: Math.round(offset * 1000) / 1000 };
+    }
+  }
+  return null;
+}
+
+export function scrollToPosition(position) {
+  const pageInfo = currentPages[position.page - 1];
+  if (!pageInfo) {
+    return;
+  }
+  const rect = pageInfo.box.getBoundingClientRect();
+  const top = rect.top + window.scrollY + position.offset * rect.height;
+  window.scrollTo(0, top);
+}
+
+function redrawResizedPages() {
+  for (const pageInfo of currentPages) {
+    const widthChanged = pageInfo.drawnWidth !== pageInfo.box.clientWidth;
+    if (pageInfo.canvas !== null && widthChanged) {
+      clearPage(pageInfo);
+      drawPage(pageInfo);
+    }
+  }
+}
+
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(redrawResizedPages, RESIZE_WAIT_MS);
+});

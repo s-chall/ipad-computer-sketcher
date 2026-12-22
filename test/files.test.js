@@ -1,0 +1,41 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { server } = require('../server');
+
+test('serves the viewer and PDF.js files, nothing else', async (t) => {
+  await new Promise((resolve) => server.listen(0, resolve));
+  t.after(() => server.close());
+  const base = 'http://localhost:' + server.address().port;
+
+  async function get(pathname) {
+    const response = await fetch(base + pathname);
+    await response.arrayBuffer();
+    return response;
+  }
+
+  const viewer = await get('/pdf-viewer.js');
+  assert.strictEqual(viewer.status, 200);
+  assert.strictEqual(viewer.headers.get('content-type'), 'text/javascript');
+
+  const pdfjs = await get('/vendor/pdfjs/build/pdf.mjs');
+  assert.strictEqual(pdfjs.status, 200);
+  assert.strictEqual(pdfjs.headers.get('content-type'), 'text/javascript');
+
+  const worker = await get('/vendor/pdfjs/build/pdf.worker.mjs');
+  assert.strictEqual(worker.status, 200);
+
+  const font = await get('/vendor/pdfjs/standard_fonts/FoxitFixed.pfb');
+  assert.strictEqual(font.status, 200);
+
+  const wasm = await get('/vendor/pdfjs/wasm/openjpeg.wasm');
+  assert.strictEqual(wasm.status, 200);
+  assert.strictEqual(wasm.headers.get('content-type'), 'application/wasm');
+
+  assert.strictEqual((await get('/vendor/pdfjs/build/missing.mjs')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/web/viewer.mjs')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/constructor/x')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/build/..%2F..%2Fpackage.json')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/build/.hidden')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/build/sub/pdf.mjs')).status, 404);
+  assert.strictEqual((await get('/vendor/pdfjs/../../server.js')).status, 404);
+});

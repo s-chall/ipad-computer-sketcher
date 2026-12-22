@@ -9,6 +9,8 @@
     "node": ">=22"
   },
   "dependencies": {
-    "qrcode": "^1.5.4"
+    "pdfjs-dist": "^6.5.438",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.4"
   }
 }
