@@ -15,7 +15,7 @@ const MAX_PDF_SIZE = 25 * 1024 * 1024;
 const MAX_TOTAL_PDF_SIZE = 5 * 1024 * 1024 * 1024;
 const MAX_UPLOADS_PER_ROOM = 20;
 const MAX_CONNECTIONS_PER_ROOM = 400;
-const MAX_MESSAGES_PER_CONNECTION = 100;
+const MAX_MESSAGES_PER_CONNECTION = 300;
 const UPLOADED_FILE_PATTERN = /^[A-Z2-9]{6}\.pdf(\.[0-9a-f-]+\.tmp)?$/;
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const PDFJS_DIR = path.join(__dirname, 'node_modules', 'pdfjs-dist');
@@ -41,10 +41,17 @@ const PING_EVERY_MS = 30 * 1000;
 const HELLO_TIMEOUT_MS = 5 * 1000;
 const MAX_MESSAGE_SIZE = 16 * 1024;
 const MAX_PAGE_NUMBER = 10000;
+const MAX_POINT_VALUE = 100;
+const STROKE_ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
+const MAX_POINTS_PER_STROKE = 2000;
+const MAX_POINTS_PER_LAYER = 100000;
+const MAX_POINTS_PER_ROOM = 1000000;
+const MAX_TOTAL_INK_POINTS = 10000000;
 const TEN_SECONDS = 10 * 1000;
 const TEN_MINUTES = 10 * ONE_MINUTE;
 
 const rooms = new Map();
+const inkUsage = { totalPoints: 0 };
 const requestCounts = new Map();
 
 function makeRoomCode() {
@@ -77,6 +84,9 @@ function createRoom() {
     pdfSize: 0,
     settings: { freeScroll: true },
     teacherPosition: { page: 1, offset: 0 },
+    ink: new Map(),
+    inkLayerPoints: new Map(),
+    inkPointCount: 0,
   };
   rooms.set(room.code, room);
   return room;
@@ -99,6 +109,7 @@ function removeOldRooms(now = Date.now()) {
         connection.socket.close(4004, 'Room closed');
       }
       deletePdf(code);
+      forgetRoomInk(room);
       rooms.delete(code);
     }
   }
@@ -359,6 +370,27 @@ function sendToStudents(room, message) {
   }
 }
 
+function sendToEveryoneElse(room, sender, message) {
+  for (const connection of room.connections) {
+    if (connection !== sender) {
+      sendMessage(connection.socket, message);
+    }
+  }
+}
+
+function sendToStudentAndTeachers(room, sender, message) {
+  for (const connection of room.connections) {
+    if (connection === sender) {
+      continue;
+    }
+    const isTeacher = connection.role === 'teacher';
+    const isSameStudent = connection.studentId === sender.studentId;
+    if (isTeacher || isSameStudent) {
+      sendMessage(connection.socket, message);
+    }
+  }
+}
+
 function sendRosterToTeachers(room) {
   const message = { type: 'roster', students: getRoster(room) };
   for (const connection of room.connections) {
@@ -476,6 +508,7 @@ async function handleUploadPdf(req, res, room) {
   room.pdfSize = fileBytes.length;
   room.lastActive = Date.now();
   room.teacherPosition = { page: 1, offset: 0 };
+  forgetRoomInk(room);
   sendToEveryone(room, { type: 'pdf', version: room.pdfVersion });
   sendToStudents(room, { type: 'position', position: room.teacherPosition });
 
@@ -529,6 +562,9 @@ async function handleRequest(req, res) {
   }
   if (method === 'GET' && pathname === '/pdf-viewer.js') {
     return sendPublicFile(res, 'pdf-viewer.js');
+  }
+  if (method === 'GET' && pathname === '/ink.js') {
+    return sendPublicFile(res, 'ink.js');
   }
   if (method === 'GET' && pathname.startsWith('/vendor/pdfjs/')) {
     return handlePdfjsFile(res, pathname);
@@ -589,6 +625,80 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function forgetRoomInk(room) {
+  inkUsage.totalPoints = inkUsage.totalPoints - room.inkPointCount;
+  room.ink = new Map();
+  room.inkLayerPoints = new Map();
+  room.inkPointCount = 0;
+}
+
+function getLayerPointCount(room, layerId) {
+  if (!room.inkLayerPoints.has(layerId)) {
+    return 0;
+  }
+  return room.inkLayerPoints.get(layerId);
+}
+
+function changePointCounts(room, layerId, change) {
+  room.inkLayerPoints.set(layerId, getLayerPointCount(room, layerId) + change);
+  room.inkPointCount = room.inkPointCount + change;
+  inkUsage.totalPoints = inkUsage.totalPoints + change;
+}
+
+function hasRoomForPoints(room, layerId, existingStroke, newPoints) {
+  let strokePoints = 0;
+  if (existingStroke !== null) {
+    strokePoints = existingStroke.points.length / 2;
+  }
+  if (strokePoints + newPoints > MAX_POINTS_PER_STROKE) {
+    return false;
+  }
+  if (getLayerPointCount(room, layerId) + newPoints > MAX_POINTS_PER_LAYER) {
+    return false;
+  }
+  if (room.inkPointCount + newPoints > MAX_POINTS_PER_ROOM) {
+    return false;
+  }
+  if (inkUsage.totalPoints + newPoints > MAX_TOTAL_INK_POINTS) {
+    return false;
+  }
+  return true;
+}
+
+function removeStroke(room, layerId, stroke) {
+  const strokes = room.ink.get(layerId);
+  strokes.splice(strokes.indexOf(stroke), 1);
+  changePointCounts(room, layerId, -stroke.points.length / 2);
+}
+
+function rejectStroke(connection, layerId, existingStroke, id) {
+  if (existingStroke !== null) {
+    removeStroke(connection.room, layerId, existingStroke);
+    sendInkMessage(connection, { type: 'erase', layer: layerId, id: id });
+  }
+  sendMessage(connection.socket, { type: 'ink-full', id: id });
+}
+
+function getLayerId(connection) {
+  if (connection.role === 'teacher') {
+    return 'teacher';
+  }
+  return connection.studentId;
+}
+
+function getInkFor(connection) {
+  const room = connection.room;
+  const ink = {};
+  for (const [layerId, strokes] of room.ink) {
+    const isTeacherLayer = layerId === 'teacher';
+    const isOwnLayer = layerId === connection.studentId;
+    if (connection.role === 'teacher' || isTeacherLayer || isOwnLayer) {
+      ink[layerId] = strokes;
+    }
+  }
+  return ink;
+}
+
 function handleHello(socket, message) {
   if (message === null || typeof message !== 'object' || message.type !== 'hello') {
     return null;
@@ -626,6 +736,7 @@ function handleHello(socket, message) {
     pdfVersion: room.pdfVersion,
     settings: room.settings,
     position: room.teacherPosition,
+    ink: getInkFor(connection),
   });
   sendRosterToTeachers(room);
   return connection;
@@ -639,6 +750,137 @@ function isValidPosition(message) {
     return false;
   }
   return true;
+}
+
+function isValidPoints(points) {
+  if (!Array.isArray(points) || points.length < 2 || points.length % 2 !== 0) {
+    return false;
+  }
+  for (const value of points) {
+    if (typeof value !== 'number' || !(value >= 0 && value <= MAX_POINT_VALUE)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidStroke(stroke) {
+  if (stroke === null || typeof stroke !== 'object') {
+    return false;
+  }
+  if (typeof stroke.id !== 'string' || !STROKE_ID_PATTERN.test(stroke.id)) {
+    return false;
+  }
+  if (!Number.isInteger(stroke.page) || stroke.page < 1 || stroke.page > MAX_PAGE_NUMBER) {
+    return false;
+  }
+  return isValidPoints(stroke.points);
+}
+
+function findStroke(strokes, id) {
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    if (strokes[i].id === id) {
+      return strokes[i];
+    }
+  }
+  return null;
+}
+
+function isForCurrentPdf(room, message) {
+  return room.pdfVersion !== 0 && message.pdfVersion === room.pdfVersion;
+}
+
+function sendInkMessage(connection, message) {
+  if (connection.role === 'teacher') {
+    sendToEveryoneElse(connection.room, connection, message);
+  } else {
+    sendToStudentAndTeachers(connection.room, connection, message);
+  }
+}
+
+function handleStroke(connection, message) {
+  const room = connection.room;
+  if (!isForCurrentPdf(room, message)) {
+    return;
+  }
+  if (!isValidStroke(message.stroke)) {
+    return;
+  }
+
+  const stroke = {
+    id: message.stroke.id,
+    page: message.stroke.page,
+    points: message.stroke.points,
+  };
+  const layerId = getLayerId(connection);
+  if (!room.ink.has(layerId)) {
+    room.ink.set(layerId, []);
+  }
+  const strokes = room.ink.get(layerId);
+  const existingStroke = findStroke(strokes, stroke.id);
+  if (existingStroke !== null && existingStroke.page !== stroke.page) {
+    return;
+  }
+
+  const newPoints = stroke.points.length / 2;
+  if (!hasRoomForPoints(room, layerId, existingStroke, newPoints)) {
+    rejectStroke(connection, layerId, existingStroke, stroke.id);
+    return;
+  }
+
+  if (existingStroke === null) {
+    strokes.push({ id: stroke.id, page: stroke.page, points: stroke.points.slice() });
+  } else {
+    for (const value of stroke.points) {
+      existingStroke.points.push(value);
+    }
+  }
+  changePointCounts(room, layerId, newPoints);
+  room.lastActive = Date.now();
+
+  sendInkMessage(connection, { type: 'stroke', layer: layerId, stroke: stroke });
+}
+
+function handleErase(connection, message) {
+  const room = connection.room;
+  if (!isForCurrentPdf(room, message)) {
+    return;
+  }
+  if (typeof message.id !== 'string' || !STROKE_ID_PATTERN.test(message.id)) {
+    return;
+  }
+
+  const layerId = getLayerId(connection);
+  const strokes = room.ink.get(layerId);
+  if (strokes === undefined) {
+    return;
+  }
+  const stroke = findStroke(strokes, message.id);
+  if (stroke === null) {
+    return;
+  }
+  removeStroke(room, layerId, stroke);
+  room.lastActive = Date.now();
+
+  sendInkMessage(connection, { type: 'erase', layer: layerId, id: message.id });
+}
+
+function handleClear(connection, message) {
+  const room = connection.room;
+  if (!isForCurrentPdf(room, message)) {
+    return;
+  }
+
+  const layerId = getLayerId(connection);
+  if (!room.ink.has(layerId)) {
+    return;
+  }
+  changePointCounts(room, layerId, -getLayerPointCount(room, layerId));
+  room.ink.delete(layerId);
+  room.inkLayerPoints.delete(layerId);
+  room.lastActive = Date.now();
+
+  sendInkMessage(connection, { type: 'clear', layer: layerId });
 }
 
 function handleTeacherMessage(connection, message) {
@@ -658,6 +900,18 @@ function handleTeacherMessage(connection, message) {
 
 function handleMessage(connection, message) {
   if (message === null || typeof message !== 'object') {
+    return;
+  }
+  if (message.type === 'stroke') {
+    handleStroke(connection, message);
+    return;
+  }
+  if (message.type === 'erase') {
+    handleErase(connection, message);
+    return;
+  }
+  if (message.type === 'clear') {
+    handleClear(connection, message);
     return;
   }
   if (connection.role === 'teacher') {
@@ -755,6 +1009,11 @@ module.exports = {
   MAX_UPLOADS_PER_ROOM,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_MESSAGES_PER_CONNECTION,
+  MAX_POINTS_PER_STROKE,
+  MAX_POINTS_PER_LAYER,
+  MAX_POINTS_PER_ROOM,
+  MAX_TOTAL_INK_POINTS,
+  inkUsage,
   getPdfPath,
   deleteLeftoverUploads,
   ROOM_IDLE_MS,

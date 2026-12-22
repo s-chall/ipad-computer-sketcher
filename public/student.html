@@ -6,6 +6,11 @@
   <p id="connection-status"></p>
   <p id="pdf-status"></p>
   <p id="follow-message" hidden>Following your teacher</p>
+  <div id="ink-tools" style="position: sticky; top: 0; z-index: 1; background: white; padding: 4px 0" hidden>
+    <button type="button" id="undo-button">Undo</button>
+    <button type="button" id="clear-button">Clear my ink</button>
+    <span id="ink-message"></span>
+  </div>
   <div id="pdf-pages" style="max-width: 900px"></div>
 
   <form id="join-form" hidden>
@@ -24,6 +29,10 @@
     const pdfStatus = document.getElementById('pdf-status');
     const pdfPages = document.getElementById('pdf-pages');
     const followMessage = document.getElementById('follow-message');
+    const inkTools = document.getElementById('ink-tools');
+    const undoButton = document.getElementById('undo-button');
+    const clearButton = document.getElementById('clear-button');
+    const inkMessage = document.getElementById('ink-message');
 
     const SNAP_BACK_WAIT_MS = 300;
     let freeScroll = true;
@@ -49,6 +58,12 @@
       }
     }
 
+    document.addEventListener('touchmove', (event) => {
+      if (!freeScroll && event.touches.length === 1) {
+        event.preventDefault();
+      }
+    }, { passive: false });
+
     window.addEventListener('scroll', () => {
       if (freeScroll) {
         return;
@@ -69,6 +84,20 @@
     }
 
     let latestPdfVersion = 0;
+    let shownPdfVersion = 0;
+    let currentSocket = null;
+    const inkReady = import('/ink.js');
+
+    function sendInk(message) {
+      if (message.pdfVersion === undefined) {
+        message.pdfVersion = shownPdfVersion;
+      }
+      if (currentSocket !== null && currentSocket.readyState === WebSocket.OPEN) {
+        currentSocket.send(JSON.stringify(message));
+        return true;
+      }
+      return false;
+    }
 
     async function loadPdf(version) {
       if (version <= latestPdfVersion) {
@@ -93,6 +122,7 @@
         const viewer = await import('/pdf-viewer.js');
         const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
         if (pageCount !== undefined) {
+          shownPdfVersion = downloadedVersion;
           pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
           followTeacher();
         }
@@ -104,14 +134,17 @@
     function connect() {
       const studentToken = localStorage.getItem(tokenKey);
       const socket = new WebSocket(getSocketUrl());
+      currentSocket = socket;
 
       socket.addEventListener('open', () => {
         socket.send(JSON.stringify({ type: 'hello', room: roomCode, token: studentToken }));
       });
 
-      socket.addEventListener('message', (event) => {
+      socket.addEventListener('message', async (event) => {
         const message = JSON.parse(event.data);
+        const ink = await inkReady;
         if (message.type === 'welcome') {
+          ink.loadInk(message.ink, message.pdfVersion);
           connectionStatus.textContent = 'Connected';
           if (message.pdfVersion === 0) {
             pdfStatus.textContent = 'Waiting for your teacher to share a PDF';
@@ -122,7 +155,16 @@
           loadPdf(message.pdfVersion);
         }
         if (message.type === 'pdf') {
+          inkMessage.textContent = '';
+          ink.loadInk({}, message.version);
           loadPdf(message.version);
+        }
+        if (message.type === 'stroke' || message.type === 'erase' || message.type === 'clear') {
+          ink.receive(message);
+        }
+        if (message.type === 'ink-full') {
+          ink.receive(message);
+          inkMessage.textContent = "That stroke wasn't saved because there is too much ink on this PDF. Try clearing some.";
         }
         if (message.type === 'settings') {
           freeScroll = message.settings.freeScroll;
@@ -149,7 +191,23 @@
       });
     }
 
-    function showJoined(student) {
+    undoButton.addEventListener('click', async () => {
+      const ink = await inkReady;
+      ink.undo();
+    });
+
+    clearButton.addEventListener('click', async () => {
+      if (!confirm('Clear all of your ink on this PDF?')) {
+        return;
+      }
+      const ink = await inkReady;
+      ink.clearMine();
+    });
+
+    async function showJoined(student) {
+      const ink = await inkReady;
+      ink.setUp(student.id, null, sendInk);
+      inkTools.hidden = false;
       joinForm.hidden = true;
       statusMessage.textContent = 'Joined room ' + roomCode + ' as ' + student.name;
       connect();

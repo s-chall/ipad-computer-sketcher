@@ -1,4 +1,5 @@
 import * as pdfjsLib from '/vendor/pdfjs/build/pdf.mjs';
+import { makeInkCanvas } from '/ink.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/build/pdf.worker.mjs';
 
@@ -27,6 +28,7 @@ function closeCurrentPdf(container) {
 function makePageBox(pageNumber, width, height) {
   const pageBox = document.createElement('div');
   pageBox.dataset.pageNumber = pageNumber;
+  pageBox.style.position = 'relative';
   pageBox.style.width = '100%';
   pageBox.style.aspectRatio = width + ' / ' + height;
   pageBox.style.background = 'white';
@@ -60,6 +62,8 @@ function drawPage(pageInfo) {
     viewport: viewport,
   });
   pageInfo.renderTask.promise.catch(() => {});
+
+  pageInfo.inkCanvas = makeInkCanvas(pageInfo.box, pageInfo.pageNumber);
 }
 
 function clearPage(pageInfo) {
@@ -72,6 +76,12 @@ function clearPage(pageInfo) {
     pageInfo.canvas.height = 0;
     pageInfo.canvas.remove();
     pageInfo.canvas = null;
+  }
+  if (pageInfo.inkCanvas !== null) {
+    pageInfo.inkCanvas.width = 0;
+    pageInfo.inkCanvas.height = 0;
+    pageInfo.inkCanvas.remove();
+    pageInfo.inkCanvas = null;
   }
 }
 
@@ -113,7 +123,15 @@ export async function showPdf(container, pdfBytes) {
     const size = page.getViewport({ scale: 1 });
     const pageBox = makePageBox(pageNumber, size.width, size.height);
     container.appendChild(pageBox);
-    const pageInfo = { page: page, box: pageBox, canvas: null, renderTask: null, drawnWidth: 0 };
+    const pageInfo = {
+      pageNumber: pageNumber,
+      page: page,
+      box: pageBox,
+      canvas: null,
+      inkCanvas: null,
+      renderTask: null,
+      drawnWidth: 0,
+    };
     pages.set(pageBox, pageInfo);
     currentPages.push(pageInfo);
   }

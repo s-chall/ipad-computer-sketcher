@@ -15,6 +15,7 @@ function welcome(role, pdfVersion) {
     pdfVersion: pdfVersion,
     settings: { freeScroll: true },
     position: { page: 1, offset: 0 },
+    ink: {},
   };
 }
 
@@ -253,4 +254,157 @@ test('teacher controls free scroll and students follow the teacher position', as
 
   teacherSends({ type: 'settings', freeScroll: true });
   assert.deepStrictEqual(await student.nextMessage(), { type: 'settings', settings: { freeScroll: true } });
+});
+
+test('teacher ink goes to everyone, student ink only to that student and the teacher', async (t) => {
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
+  const base = 'http://localhost:' + port;
+  const openSockets = [];
+  t.after(() => {
+    for (const socket of openSockets) {
+      socket.close();
+    }
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(uploadDir, { recursive: true, force: true });
+  });
+
+  async function connectAs(code, token) {
+    const connection = openSocket(port);
+    openSockets.push(connection.socket);
+    await connection.opened;
+    connection.sayHello(code, token);
+    return connection;
+  }
+
+  function joinAs(code, name) {
+    return fetch(base + '/api/rooms/' + code + '/join', {
+      method: 'POST',
+      body: JSON.stringify({ name: name }),
+    }).then((response) => response.json());
+  }
+
+  function uploadPdf(room) {
+    return fetch(base + '/api/rooms/' + room.code + '/pdf', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + room.teacherToken },
+      body: Buffer.from('%PDF-1.7\nhello class'),
+    });
+  }
+
+  function sendStroke(connection, stroke, pdfVersion = 1) {
+    connection.socket.send(JSON.stringify({ type: 'stroke', pdfVersion: pdfVersion, stroke: stroke }));
+  }
+
+  const room = await (await fetch(base + '/api/rooms', { method: 'POST' })).json();
+  const ada = await joinAs(room.code, 'Ada');
+  const bob = await joinAs(room.code, 'Bob');
+  assert.strictEqual((await uploadPdf(room)).status, 201);
+
+  const teacher = await connectAs(room.code, room.teacherToken);
+  await teacher.nextMessage();
+  await teacher.nextMessage();
+  const adaTablet = await connectAs(room.code, ada.studentToken);
+  await adaTablet.nextMessage();
+  await teacher.nextMessage();
+  const adaLaptop = await connectAs(room.code, ada.studentToken);
+  await adaLaptop.nextMessage();
+  await teacher.nextMessage();
+  const bobTablet = await connectAs(room.code, bob.studentToken);
+  await bobTablet.nextMessage();
+  await teacher.nextMessage();
+
+  const adaStroke = { id: 'ada-1', page: 1, points: [0.1, 0.1, 0.2, 0.2] };
+  sendStroke(adaTablet, adaStroke);
+  const adaMessage = { type: 'stroke', layer: ada.id, stroke: adaStroke };
+  assert.deepStrictEqual(await teacher.nextMessage(), adaMessage);
+  assert.deepStrictEqual(await adaLaptop.nextMessage(), adaMessage);
+
+  const teacherStroke = { id: 'teacher-1', page: 2, points: [0.5, 0.5] };
+  sendStroke(teacher, teacherStroke);
+  const teacherMessage = { type: 'stroke', layer: 'teacher', stroke: teacherStroke };
+  assert.deepStrictEqual(await bobTablet.nextMessage(), teacherMessage);
+  assert.deepStrictEqual(await adaTablet.nextMessage(), teacherMessage);
+  assert.deepStrictEqual(await adaLaptop.nextMessage(), teacherMessage);
+
+  sendStroke(adaTablet, adaStroke, 2);
+  sendStroke(adaTablet, { id: 'bad id!', page: 1, points: [0.1, 0.1] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 0, points: [0.1, 0.1] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1.5, points: [0.1, 0.1] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: [0.1] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: [] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: [0.1, '0.2'] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: [0.1, -1] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: [0.1, 101] });
+  sendStroke(adaTablet, { id: 'ada-x', page: 1, points: 'lots' });
+  sendStroke(adaTablet, null);
+  const adaSecondStroke = { id: 'ada-2', page: 1, points: [0.3, 0.3, 0.4, 0.4], color: 'green' };
+  sendStroke(adaTablet, adaSecondStroke);
+  const savedSecondStroke = { id: 'ada-2', page: 1, points: [0.3, 0.3, 0.4, 0.4] };
+  assert.deepStrictEqual(await teacher.nextMessage(), { type: 'stroke', layer: ada.id, stroke: savedSecondStroke });
+
+  sendStroke(adaTablet, { id: 'ada-3', page: 2, points: [0.5, 0.5, 0.6, 0.6] });
+  sendStroke(adaTablet, { id: 'ada-3', page: 2, points: [0.7, 0.7] });
+  sendStroke(adaTablet, { id: 'ada-3', page: 3, points: [0.9, 0.9] });
+  sendStroke(adaTablet, { id: 'ada-3', page: 2, points: [0.8, 0.8] });
+  const firstPart = { id: 'ada-3', page: 2, points: [0.5, 0.5, 0.6, 0.6] };
+  assert.deepStrictEqual(await teacher.nextMessage(), { type: 'stroke', layer: ada.id, stroke: firstPart });
+  const secondPart = { id: 'ada-3', page: 2, points: [0.7, 0.7] };
+  assert.deepStrictEqual(await teacher.nextMessage(), { type: 'stroke', layer: ada.id, stroke: secondPart });
+  const thirdPart = { id: 'ada-3', page: 2, points: [0.8, 0.8] };
+  assert.deepStrictEqual(await teacher.nextMessage(), { type: 'stroke', layer: ada.id, stroke: thirdPart });
+  const wholeStroke = { id: 'ada-3', page: 2, points: [0.5, 0.5, 0.6, 0.6, 0.7, 0.7, 0.8, 0.8] };
+
+  function sendInk(connection, message, pdfVersion = 1) {
+    message.pdfVersion = pdfVersion;
+    connection.socket.send(JSON.stringify(message));
+  }
+
+  async function nextInkMessage(connection) {
+    while (true) {
+      const message = await connection.nextMessage();
+      if (message.type !== 'roster') {
+        return message;
+      }
+    }
+  }
+
+  sendInk(bobTablet, { type: 'erase', id: 'ada-1' });
+  sendInk(adaTablet, { type: 'erase', id: 'ada-2' }, 2);
+  sendInk(adaTablet, { type: 'erase', id: 'bad id!' });
+  sendInk(adaTablet, { type: 'erase', id: 'not-there' });
+  sendInk(adaTablet, { type: 'erase', id: 'ada-2' });
+  assert.deepStrictEqual(await teacher.nextMessage(), { type: 'erase', layer: ada.id, id: 'ada-2' });
+
+  const bobAgain = await connectAs(room.code, bob.studentToken);
+  assert.deepStrictEqual((await bobAgain.nextMessage()).ink, { teacher: [teacherStroke] });
+
+  const adaAgain = await connectAs(room.code, ada.studentToken);
+  const adaInk = { teacher: [teacherStroke] };
+  adaInk[ada.id] = [adaStroke, wholeStroke];
+  assert.deepStrictEqual((await adaAgain.nextMessage()).ink, adaInk);
+
+  const teacherAgain = await connectAs(room.code, room.teacherToken);
+  const teacherInk = { teacher: [teacherStroke] };
+  teacherInk[ada.id] = [adaStroke, wholeStroke];
+  assert.deepStrictEqual((await teacherAgain.nextMessage()).ink, teacherInk);
+
+  sendInk(bobTablet, { type: 'clear' });
+  sendInk(adaTablet, { type: 'clear' }, 2);
+  sendInk(adaTablet, { type: 'clear' });
+  assert.deepStrictEqual(await nextInkMessage(teacher), { type: 'clear', layer: ada.id });
+  const adaAfterClear = await connectAs(room.code, ada.studentToken);
+  assert.deepStrictEqual((await adaAfterClear.nextMessage()).ink, { teacher: [teacherStroke] });
+
+  sendInk(teacher, { type: 'clear' });
+  assert.deepStrictEqual(await bobTablet.nextMessage(), { type: 'clear', layer: 'teacher' });
+  const bobAfterClear = await connectAs(room.code, bob.studentToken);
+  assert.deepStrictEqual((await bobAfterClear.nextMessage()).ink, {});
+
+  assert.strictEqual((await uploadPdf(room)).status, 201);
+  const afterNewPdf = await connectAs(room.code, ada.studentToken);
+  const newWelcome = await afterNewPdf.nextMessage();
+  assert.strictEqual(newWelcome.pdfVersion, 2);
+  assert.deepStrictEqual(newWelcome.ink, {});
 });

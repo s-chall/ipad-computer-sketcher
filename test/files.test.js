@@ -17,6 +17,10 @@ test('serves the viewer and PDF.js files, nothing else', async (t) => {
   assert.strictEqual(viewer.status, 200);
   assert.strictEqual(viewer.headers.get('content-type'), 'text/javascript');
 
+  const ink = await get('/ink.js');
+  assert.strictEqual(ink.status, 200);
+  assert.strictEqual(ink.headers.get('content-type'), 'text/javascript');
+
   const pdfjs = await get('/vendor/pdfjs/build/pdf.mjs');
   assert.strictEqual(pdfjs.status, 200);
   assert.strictEqual(pdfjs.headers.get('content-type'), 'text/javascript');

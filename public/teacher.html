@@ -18,6 +18,17 @@
       <span id="upload-message" role="status"></span>
     </p>
     <p id="pdf-status">No PDF yet</p>
+    <div style="position: sticky; top: 0; z-index: 1; background: white; padding: 4px 0">
+      <button type="button" id="undo-button">Undo</button>
+      <button type="button" id="clear-button">Clear my ink</button>
+      <label>
+        Show ink from
+        <select id="student-select">
+          <option value="">No student</option>
+        </select>
+      </label>
+      <span id="ink-message"></span>
+    </div>
     <p>
       <label><input type="checkbox" id="free-scroll-checkbox" checked> Let students scroll freely</label>
     </p>
@@ -47,6 +58,10 @@
     const pdfStatus = document.getElementById('pdf-status');
     const pdfPages = document.getElementById('pdf-pages');
     const freeScrollCheckbox = document.getElementById('free-scroll-checkbox');
+    const undoButton = document.getElementById('undo-button');
+    const clearButton = document.getElementById('clear-button');
+    const studentSelect = document.getElementById('student-select');
+    const inkMessage = document.getElementById('ink-message');
 
     const POSITION_SEND_EVERY_MS = 150;
     let currentSocket = null;
@@ -72,6 +87,32 @@
     }
 
     let latestPdfVersion = 0;
+    let shownPdfVersion = 0;
+    const inkReady = import('/ink.js');
+
+    function sendInk(message) {
+      if (message.pdfVersion === undefined) {
+        message.pdfVersion = shownPdfVersion;
+      }
+      return sendToServer(message);
+    }
+
+    inkReady.then((ink) => {
+      ink.setUp('teacher', ['teacher'], sendInk);
+    });
+
+    undoButton.addEventListener('click', async () => {
+      const ink = await inkReady;
+      ink.undo();
+    });
+
+    clearButton.addEventListener('click', async () => {
+      if (!confirm('Clear all of your ink on this PDF?')) {
+        return;
+      }
+      const ink = await inkReady;
+      ink.clearMine();
+    });
 
     async function loadPdf(version) {
       if (version <= latestPdfVersion) {
@@ -96,6 +137,7 @@
         const viewer = await import('/pdf-viewer.js');
         const pageCount = await viewer.showPdf(pdfPages, pdfBytes);
         if (pageCount !== undefined) {
+          shownPdfVersion = downloadedVersion;
           pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
         }
       } catch (error) {
@@ -103,7 +145,33 @@
       }
     }
 
+    function fillStudentSelect(students) {
+      const selectedId = studentSelect.value;
+      studentSelect.innerHTML = '';
+      const noneOption = document.createElement('option');
+      noneOption.value = '';
+      noneOption.textContent = 'No student';
+      studentSelect.appendChild(noneOption);
+      for (const student of students) {
+        const option = document.createElement('option');
+        option.value = student.id;
+        option.textContent = student.name;
+        studentSelect.appendChild(option);
+      }
+      studentSelect.value = selectedId;
+    }
+
+    studentSelect.addEventListener('change', async () => {
+      const ink = await inkReady;
+      if (studentSelect.value === '') {
+        ink.showLayers(['teacher']);
+      } else {
+        ink.showLayers(['teacher', studentSelect.value]);
+      }
+    });
+
     function showStudents(students) {
+      fillStudentSelect(students);
       studentCount.textContent = students.length;
       studentList.innerHTML = '';
       for (const student of students) {
@@ -133,9 +201,11 @@
         socket.send(JSON.stringify({ type: 'hello', room: code, token: teacherToken }));
       });
 
-      socket.addEventListener('message', (event) => {
+      socket.addEventListener('message', async (event) => {
         const message = JSON.parse(event.data);
+        const ink = await inkReady;
         if (message.type === 'welcome') {
+          ink.loadInk(message.ink, message.pdfVersion);
           liveStatus.textContent = '● live';
           freeScrollCheckbox.checked = message.settings.freeScroll;
           lastSentPosition = null;
@@ -145,7 +215,16 @@
           freeScrollCheckbox.checked = message.settings.freeScroll;
         }
         if (message.type === 'pdf') {
+          inkMessage.textContent = '';
+          ink.loadInk({}, message.version);
           loadPdf(message.version);
+        }
+        if (message.type === 'stroke' || message.type === 'erase' || message.type === 'clear') {
+          ink.receive(message);
+        }
+        if (message.type === 'ink-full') {
+          ink.receive(message);
+          inkMessage.textContent = "That stroke wasn't saved because there is too much ink on this PDF. Try clearing some.";
         }
         if (message.type === 'roster') {
           showStudents(message.students);
@@ -166,7 +245,9 @@
     function sendToServer(message) {
       if (currentSocket !== null && currentSocket.readyState === WebSocket.OPEN) {
         currentSocket.send(JSON.stringify(message));
+        return true;
       }
+      return false;
     }
 
     async function sendPosition() {
