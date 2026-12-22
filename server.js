@@ -1234,34 +1234,10 @@ function checkConnectionsAreAlive() {
   }
 }
 
-if (require.main === module) {
-  deleteLeftoverUploads();
-  const port = process.env.PORT || 3000;
-  server.listen(port, () => {
-    console.log('Server running at http://localhost:' + port);
-  });
-  setInterval(removeOldRooms, CLEANUP_EVERY_MS);
-  setInterval(checkConnectionsAreAlive, PING_EVERY_MS);
-}
-
-module.exports = {
-  server,
-  rooms,
-  cleanName,
-  removeOldRooms,
-  isRateLimited,
-  MAX_STUDENTS,
-  MAX_PDF_SIZE,
-  MAX_TOTAL_PDF_SIZE,
-  MAX_UPLOADS_PER_ROOM,
-  MAX_CONNECTIONS_PER_ROOM,
-  MAX_MESSAGES_PER_CONNECTION,
-  MAX_POINTS_PER_STROKE,
-  MAX_POINTS_PER_LAYER,
-  MAX_POINTS_PER_ROOM,
-  MAX_TOTAL_INK_POINTS,
-  inkUsage,
-  getPdfPath,
-  deleteLeftoverUploads,
-  ROOM_IDLE_MS,
-};
+deleteLeftoverUploads();
+const port = process.env.PORT || 3000;
+server.listen(port, () => {
+  console.log('Server running at http://localhost:' + port);
+});
+setInterval(removeOldRooms, CLEANUP_EVERY_MS);
+setInterval(checkConnectionsAreAlive, PING_EVERY_MS);
