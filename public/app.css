@@ -441,12 +441,15 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
   color: var(--paper);
 }
 
 .lobby-action p {
   margin: 0;
+  font-size: 15px;
+  line-height: 1.3;
+  opacity: 0.8;
 }
 
 .lobby-action .button-big {
@@ -730,6 +733,11 @@ input[type='checkbox'] {
   transition: background-color 150ms ease, outline-color 150ms ease;
 }
 
+.tile-previewed {
+  outline: 4px solid var(--paper);
+  outline-offset: 3px;
+}
+
 .tile-shown:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: -3px;
@@ -750,7 +758,7 @@ input[type='checkbox'] {
   margin: 12px 12px 12px 0;
   border-radius: var(--round);
   box-shadow: var(--shadow);
-  flex: 0 0 480px;
+  flex: 0 0 min(760px, 58vw);
   height: calc(100vh - 92px);
   overflow-y: auto;
   background: var(--paper);
@@ -764,13 +772,30 @@ input[type='checkbox'] {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  transition: background-color 150ms ease;
+}
+
+.class-panel-header.on-yellow {
   background: var(--yellow);
+  border-bottom-color: transparent;
 }
 
 .class-panel-header h2 {
+  min-width: 0;
   margin: 0;
   font-size: 24px;
   line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.class-panel-buttons {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
 }
 
 .class-panel-header .button {
@@ -1082,6 +1107,15 @@ input[type='checkbox'] {
 
   .page-main {
     padding: 0 12px 96px;
+  }
+
+  .class-panel-header {
+    flex-wrap: wrap;
+  }
+
+  .class-panel-header h2 {
+    flex-basis: 100%;
+    white-space: normal;
   }
 
   .lobby-card {

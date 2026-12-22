@@ -87,10 +87,14 @@
         </div>
         <div id="pdf-pages" class="pdf-pages"></div>
       </main>
-      <aside id="class-panel" class="class-panel" aria-label="Shown to the class" hidden>
-        <div class="class-panel-header on-yellow">
+      <aside id="class-panel" class="class-panel" aria-label="Student preview" hidden>
+        <div id="class-panel-header" class="class-panel-header">
           <h2 id="spotlight-status"></h2>
-          <button type="button" class="button button-dark stop-spotlight-button">Stop</button>
+          <div class="class-panel-buttons">
+            <button type="button" id="spotlight-button" class="button button-main">Spotlight</button>
+            <button type="button" id="panel-stop-button" class="button button-dark stop-spotlight-button" hidden>Stop</button>
+            <button type="button" id="close-preview-button" class="button button-outline">Close</button>
+          </div>
         </div>
         <label class="class-panel-option">Show name to class <input type="checkbox" id="show-name-checkbox"></label>
         <div id="spotlight-view"></div>
@@ -198,6 +202,10 @@
     const gridView = document.getElementById('grid-view');
     const classGrid = document.getElementById('class-grid');
     const spotlightStatus = document.getElementById('spotlight-status');
+    const classPanelHeader = document.getElementById('class-panel-header');
+    const spotlightButton = document.getElementById('spotlight-button');
+    const panelStopButton = document.getElementById('panel-stop-button');
+    const closePreviewButton = document.getElementById('close-preview-button');
     const showNameCheckbox = document.getElementById('show-name-checkbox');
     const stopSpotlightButtons = document.querySelectorAll('.stop-spotlight-button');
     const REDRAW_EVERY_MS = 250;
@@ -208,6 +216,7 @@
     const spotlightView = document.getElementById('spotlight-view');
     const gridReady = import('/class-grid.js');
     let spotlight = null;
+    let previewedId = null;
     let documentPosition = null;
 
     const POSITION_SEND_EVERY_MS = 150;
@@ -424,37 +433,62 @@
         return;
       }
       const grid = await gridReady;
-      const shownStudent = findSpotlightedStudent();
-      classPanel.hidden = shownStudent === null;
+      const previewedStudent = findStudent(previewedId);
+      if (previewedStudent === null) {
+        previewedId = null;
+      }
+      grid.setPreviewedStudent(previewedId);
+      classPanel.hidden = previewedStudent === null;
+      showSpotlightControls();
       grid.updateGrid(classGrid, currentStudents, lastTeacherPage);
-      grid.updateSpotlightView(spotlightView, shownStudent);
+      grid.updateSpotlightView(spotlightView, previewedStudent);
       grid.inkChanged(null);
     }
 
-    function findSpotlightedStudent() {
-      if (spotlight === null) {
-        return null;
-      }
+    function findStudent(studentId) {
       for (const student of currentStudents) {
-        if (student.id === spotlight.studentId) {
+        if (student.id === studentId) {
           return student;
         }
       }
       return null;
     }
 
+    function findSpotlightedStudent() {
+      if (spotlight === null) {
+        return null;
+      }
+      return findStudent(spotlight.studentId);
+    }
+
+    function isPreviewShown() {
+      return spotlight !== null && spotlight.studentId === previewedId;
+    }
+
     function showSpotlightControls() {
-      const student = findSpotlightedStudent();
-      if (spotlight === null || student === null) {
-        spotlightStatus.textContent = '';
+      const shownStudent = findSpotlightedStudent();
+      if (shownStudent === null) {
         showingStrip.hidden = true;
       } else {
-        const text = 'Showing ' + student.name + "'s work";
-        spotlightStatus.textContent = text;
-        showingText.textContent = text;
+        showingText.textContent = 'Showing ' + shownStudent.name + "'s work";
         showingStrip.hidden = false;
         showNameCheckbox.checked = !spotlight.anonymous;
       }
+
+      const previewedStudent = findStudent(previewedId);
+      if (previewedStudent === null) {
+        spotlightStatus.textContent = '';
+        return;
+      }
+      const isShown = isPreviewShown();
+      if (isShown) {
+        spotlightStatus.textContent = 'Showing ' + previewedStudent.name + "'s work";
+      } else {
+        spotlightStatus.textContent = previewedStudent.name + "'s work";
+      }
+      classPanelHeader.classList.toggle('on-yellow', isShown);
+      spotlightButton.hidden = isShown;
+      panelStopButton.hidden = !isShown;
     }
 
     async function applySpotlight(newSpotlight) {
@@ -465,6 +499,9 @@
         grid.setSpotlightedStudent(null);
       } else {
         grid.setSpotlightedStudent(spotlight.studentId);
+        if (previewedId === null) {
+          previewedId = spotlight.studentId;
+        }
       }
       showSpotlightControls();
       refreshGrid();
@@ -474,7 +511,27 @@
       sendToServer({ type: 'spotlight', studentId: studentId, anonymous: !showNameCheckbox.checked });
     }
 
-    gridReady.then((grid) => grid.setTapListener(spotlightStudent));
+    function previewStudent(studentId) {
+      previewedId = studentId;
+      refreshGrid();
+    }
+
+    gridReady.then((grid) => grid.setTapListener(previewStudent));
+
+    spotlightButton.addEventListener('click', () => {
+      if (previewedId !== null) {
+        spotlightStudent(previewedId);
+      }
+    });
+
+    closePreviewButton.addEventListener('click', () => {
+      const previewedTile = classGrid.querySelector('[aria-pressed="true"]');
+      previewedId = null;
+      refreshGrid();
+      if (previewedTile !== null) {
+        previewedTile.focus();
+      }
+    });
 
     showNameCheckbox.addEventListener('change', () => {
       if (spotlight !== null) {
@@ -711,6 +768,11 @@
           studentsWriteCheckbox.checked = message.settings.studentsCanWrite;
           lastSentPosition = null;
           applySpotlight(message.spotlight);
+          if (message.pdfVersion === 0 && latestPdfVersion > 0) {
+            latestPdfVersion = 0;
+            shownPdfVersion = 0;
+            showScreen('invite');
+          }
           loadPdf(message.pdfVersion);
           if (currentScreen === null) {
             if (message.pdfVersion === 0) {

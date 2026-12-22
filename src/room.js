@@ -11,7 +11,6 @@ const TEN_SECONDS = 10 * 1000;
 const TEN_MINUTES = 10 * ONE_MINUTE;
 const MAX_PDF_SIZE = 25 * 1024 * 1024;
 const MAX_UPLOADS_PER_ROOM = 20;
-const PDF_CHUNK_SIZE = 1024 * 1024;
 const MAX_CONNECTIONS_PER_ROOM = 400;
 const MAX_MESSAGES_PER_CONNECTION = 300;
 const MAX_SPOTLIGHT_CHANGES = 10;
@@ -118,11 +117,13 @@ export class Room extends DurableObject {
     this.ink = new Map();
     this.inkLayerPoints = new Map();
     this.inkPointCount = 0;
-    this.changedStrokes = new Map();
+    this.pdf = null;
+    this.connections = new Set();
     this.saveTimer = null;
     this.requestCounts = new Map();
 
-    this.makeTables();
+    ctx.storage.sql.exec('DROP TABLE IF EXISTS pdf_chunks');
+    ctx.storage.sql.exec('DROP TABLE IF EXISTS ink_strokes');
 
     ctx.blockConcurrencyWhile(async () => {
       this.room = (await ctx.storage.get('room')) || null;
@@ -130,14 +131,7 @@ export class Room extends DurableObject {
       for (const [token, student] of savedStudents) {
         this.students.set(token, student);
       }
-      this.loadInk();
     });
-  }
-
-  makeTables() {
-    const sql = this.ctx.storage.sql;
-    sql.exec('CREATE TABLE IF NOT EXISTS pdf_chunks (position INTEGER PRIMARY KEY, data BLOB)');
-    sql.exec('CREATE TABLE IF NOT EXISTS ink_strokes (layer TEXT, id TEXT, page INTEGER, points TEXT, PRIMARY KEY (layer, id))');
   }
 
   async saveRoom() {
@@ -164,84 +158,29 @@ export class Room extends DurableObject {
     }
     this.ctx.storage.put('room', this.room);
     this.ctx.storage.put('students', Array.from(this.students.entries()));
-    this.saveChangedStrokes();
-  }
-
-  saveChangedStrokes() {
-    const sql = this.ctx.storage.sql;
-    for (const change of this.changedStrokes.values()) {
-      let stroke = null;
-      if (this.ink.has(change.layer)) {
-        stroke = findStroke(this.ink.get(change.layer), change.id);
-      }
-      if (stroke === null) {
-        sql.exec('DELETE FROM ink_strokes WHERE layer = ? AND id = ?', change.layer, change.id);
-      } else {
-        sql.exec(
-          'INSERT INTO ink_strokes (layer, id, page, points) VALUES (?, ?, ?, ?) ' +
-            'ON CONFLICT (layer, id) DO UPDATE SET points = excluded.points',
-          change.layer,
-          change.id,
-          stroke.page,
-          JSON.stringify(stroke.points),
-        );
-      }
-    }
-    this.changedStrokes.clear();
-  }
-
-  markStrokeChanged(layerId, id) {
-    this.changedStrokes.set(layerId + ' ' + id, { layer: layerId, id: id });
-    this.saveSoon();
-  }
-
-  loadInk() {
-    const rows = this.ctx.storage.sql.exec('SELECT layer, id, page, points FROM ink_strokes ORDER BY rowid');
-    for (const row of rows) {
-      if (!this.ink.has(row.layer)) {
-        this.ink.set(row.layer, []);
-      }
-      const points = JSON.parse(row.points);
-      this.ink.get(row.layer).push({ id: row.id, page: row.page, points: points });
-      this.changePointCounts(row.layer, points.length / 2);
-    }
   }
 
   forgetLayer(layerId) {
     this.changePointCounts(layerId, -this.getLayerPointCount(layerId));
     this.ink.delete(layerId);
     this.inkLayerPoints.delete(layerId);
-    this.ctx.storage.sql.exec('DELETE FROM ink_strokes WHERE layer = ?', layerId);
   }
 
   forgetRoomInk() {
     this.ink = new Map();
     this.inkLayerPoints = new Map();
     this.inkPointCount = 0;
-    this.changedStrokes.clear();
-    this.ctx.storage.sql.exec('DELETE FROM ink_strokes');
   }
 
-  savePdf(fileBytes) {
-    const sql = this.ctx.storage.sql;
-    this.ctx.storage.transactionSync(() => {
-      sql.exec('DELETE FROM pdf_chunks');
-      let position = 0;
-      for (let start = 0; start < fileBytes.length; start = start + PDF_CHUNK_SIZE) {
-        const chunk = fileBytes.slice(start, start + PDF_CHUNK_SIZE);
-        sql.exec('INSERT INTO pdf_chunks (position, data) VALUES (?, ?)', position, chunk);
-        position = position + 1;
-      }
-    });
+  hasPdf() {
+    return this.pdf !== null;
   }
 
-  loadPdf() {
-    const rows = this.ctx.storage.sql.exec('SELECT data FROM pdf_chunks ORDER BY position');
-    const chunks = [];
-    for (const row of rows) {
-      chunks.push(row.data);
+  getPdfVersion() {
+    if (!this.hasPdf()) {
+      return 0;
     }
-    return new Blob(chunks, { type: 'application/pdf' });
+    return this.room.pdfVersion;
   }
 
   isInRoom(token) {
@@ -313,38 +252,7 @@ export class Room extends DurableObject {
   }
 
   getConnections() {
-    const connections = [];
-    for (const socket of this.ctx.getWebSockets()) {
-      if (socket.readyState !== WebSocket.OPEN) {
-        continue;
-      }
-      const details = socket.deserializeAttachment();
-      if (!details || details.role === null) {
-        continue;
-      }
-      connections.push(Object.assign({ socket: socket }, details));
-    }
-    return connections;
-  }
-
-  closeSilentSockets() {
-    const now = Date.now();
-    for (const socket of this.ctx.getWebSockets()) {
-      const details = socket.deserializeAttachment();
-      if (details && details.role === null && now - details.openedAt > HELLO_TIMEOUT_MS) {
-        closeSocket(socket, 4000, 'No hello received');
-      }
-    }
-  }
-
-  saveConnection(connection) {
-    connection.socket.serializeAttachment({
-      socketId: connection.socketId,
-      role: connection.role,
-      studentId: connection.studentId,
-      toldWritingLocked: connection.toldWritingLocked,
-      seesSpotlight: connection.seesSpotlight,
-    });
+    return Array.from(this.connections);
   }
 
   isTeacherConnected() {
@@ -404,7 +312,7 @@ export class Room extends DurableObject {
 
   sendToEveryoneElse(sender, message) {
     for (const connection of this.getConnections()) {
-      if (connection.socketId !== sender.socketId) {
+      if (connection !== sender) {
         sendMessage(connection.socket, message);
       }
     }
@@ -412,7 +320,7 @@ export class Room extends DurableObject {
 
   sendToStudentAndTeachers(sender, message) {
     for (const connection of this.getConnections()) {
-      if (connection.socketId === sender.socketId) {
+      if (connection === sender) {
         continue;
       }
       const isTeacher = connection.role === 'teacher';
@@ -460,7 +368,6 @@ export class Room extends DurableObject {
     const strokes = this.ink.get(layerId);
     strokes.splice(strokes.indexOf(stroke), 1);
     this.changePointCounts(layerId, -stroke.points.length / 2);
-    this.markStrokeChanged(layerId, stroke.id);
   }
 
   rejectStroke(connection, layerId, existingStroke, id) {
@@ -480,7 +387,6 @@ export class Room extends DurableObject {
       return;
     }
     connection.toldWritingLocked = true;
-    this.saveConnection(connection);
     let ink = [];
     if (this.ink.has(connection.studentId)) {
       ink = this.ink.get(connection.studentId);
@@ -529,10 +435,7 @@ export class Room extends DurableObject {
       } else if (connection.role === 'teacher' || connection.seesSpotlight) {
         sendMessage(connection.socket, { type: 'spotlight', spotlight: this.getSpotlightFor(connection) });
       }
-      if (connection.seesSpotlight !== isViewer) {
-        connection.seesSpotlight = isViewer;
-        this.saveConnection(connection);
-      }
+      connection.seesSpotlight = isViewer;
     }
   }
 
@@ -565,7 +468,7 @@ export class Room extends DurableObject {
   }
 
   isForCurrentPdf(message) {
-    return this.room.pdfVersion !== 0 && message.pdfVersion === this.room.pdfVersion;
+    return this.hasPdf() && message.pdfVersion === this.room.pdfVersion;
   }
 
   sendInkMessage(connection, message) {
@@ -586,47 +489,46 @@ export class Room extends DurableObject {
     this.saveSoon();
   }
 
-  handleHello(socket, details, message) {
+  handleHello(socket, message) {
     if (message === null || typeof message !== 'object' || message.type !== 'hello') {
-      return false;
+      return null;
     }
     if (typeof message.token !== 'string') {
-      return false;
+      return null;
     }
 
+    let connection;
     if (this.isTeacherToken(message.token)) {
-      details.role = 'teacher';
-      details.studentId = null;
+      connection = { socket: socket, role: 'teacher', studentId: null };
     } else {
       const student = this.students.get(message.token);
       if (!student) {
-        return false;
+        return null;
       }
-      details.role = 'student';
-      details.studentId = student.id;
+      connection = { socket: socket, role: 'student', studentId: student.id };
     }
 
-    if (this.getConnections().length >= MAX_CONNECTIONS_PER_ROOM) {
+    if (this.connections.size >= MAX_CONNECTIONS_PER_ROOM) {
       closeSocket(socket, 4005, 'Too many connections in this room');
-      return true;
+      return null;
     }
 
-    const connection = Object.assign({ socket: socket }, details);
+    connection.toldWritingLocked = false;
     connection.seesSpotlight = this.getSpotlightFor(connection) !== null;
-    this.saveConnection(connection);
+    this.connections.add(connection);
     this.touch();
 
     sendMessage(socket, {
       type: 'welcome',
       role: connection.role,
-      pdfVersion: this.room.pdfVersion,
+      pdfVersion: this.getPdfVersion(),
       settings: this.room.settings,
       position: this.room.teacherPosition,
       ink: this.getInkFor(connection),
       spotlight: this.getSpotlightFor(connection),
     });
     this.sendRosterToTeachers();
-    return true;
+    return connection;
   }
 
   handleStroke(connection, message) {
@@ -670,7 +572,6 @@ export class Room extends DurableObject {
       }
     }
     this.changePointCounts(layerId, newPoints);
-    this.markStrokeChanged(layerId, stroke.id);
     this.touch();
 
     this.sendInkMessage(connection, { type: 'stroke', layer: layerId, stroke: stroke });
@@ -742,6 +643,7 @@ export class Room extends DurableObject {
 
     for (const other of this.getConnections()) {
       if (other.studentId === studentId) {
+        this.connections.delete(other);
         closeSocket(other.socket, 4007, 'Removed from the room');
       }
     }
@@ -761,10 +663,7 @@ export class Room extends DurableObject {
       if (hasStudentsCanWrite) {
         this.room.settings.studentsCanWrite = message.studentsCanWrite;
         for (const other of this.getConnections()) {
-          if (other.toldWritingLocked) {
-            other.toldWritingLocked = false;
-            this.saveConnection(other);
-          }
+          other.toldWritingLocked = false;
         }
       }
       this.touch();
@@ -851,88 +750,73 @@ export class Room extends DurableObject {
     }
   }
 
-  async webSocketMessage(socket, data) {
-    if (typeof data !== 'string' || data.length > MAX_MESSAGE_SIZE) {
-      closeSocket(socket, 1009, 'Message too big');
-      return;
-    }
-
-    const details = socket.deserializeAttachment();
-    if (this.room === null) {
-      closeSocket(socket, 4004, 'Room closed');
-      return;
-    }
-    if (this.isRateLimited('socket:' + details.socketId, MAX_MESSAGES_PER_CONNECTION, TEN_SECONDS)) {
-      closeSocket(socket, 4008, 'Too many messages');
-      return;
-    }
-
-    let message;
-    try {
-      message = JSON.parse(data);
-    } catch (error) {
-      closeSocket(socket, 4000, 'Bad message');
-      return;
-    }
-
-    if (details.role === null) {
-      const allowed = this.handleHello(socket, details, message);
-      if (!allowed) {
-        closeSocket(socket, 4001, 'Not allowed in this room');
-      }
-      return;
-    }
-
-    if (details.role === 'student' && this.findStudentById(details.studentId) === null) {
-      closeSocket(socket, 4007, 'Removed from the room');
-      return;
-    }
-
-    const connection = Object.assign({ socket: socket }, details);
-    this.handleMessage(connection, message);
-  }
-
-  async webSocketClose(socket) {
-    closeSocket(socket, 1000, 'Closed');
-    this.handleDisconnect(socket);
-  }
-
-  async webSocketError(socket) {
-    this.handleDisconnect(socket);
-  }
-
-  handleDisconnect(socket) {
-    const details = socket.deserializeAttachment();
-    if (!details) {
-      return;
-    }
-    this.requestCounts.delete('socket:' + details.socketId);
-    if (details.role === null || this.room === null) {
-      return;
-    }
-    this.touch();
-    this.sendRosterToTeachers();
-  }
-
   handleSocket(request) {
     if (request.headers.get('upgrade') !== 'websocket') {
       return sendJson(426, { error: 'Expected a WebSocket' });
     }
 
-    this.closeSilentSockets();
-
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({
-      socketId: crypto.randomUUID(),
-      role: null,
-      studentId: null,
-      toldWritingLocked: false,
-      seesSpotlight: false,
-      openedAt: Date.now(),
+    server.accept();
+
+    const socketId = crypto.randomUUID();
+    let connection = null;
+
+    const helloTimer = setTimeout(() => {
+      closeSocket(server, 4000, 'No hello received');
+    }, HELLO_TIMEOUT_MS);
+
+    server.addEventListener('message', (event) => {
+      if (this.room === null) {
+        closeSocket(server, 4004, 'Room closed');
+        return;
+      }
+      if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE_SIZE) {
+        closeSocket(server, 1009, 'Message too big');
+        return;
+      }
+      if (this.isRateLimited('socket:' + socketId, MAX_MESSAGES_PER_CONNECTION, TEN_SECONDS)) {
+        closeSocket(server, 4008, 'Too many messages');
+        return;
+      }
+
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch (error) {
+        closeSocket(server, 4000, 'Bad message');
+        return;
+      }
+
+      if (connection === null) {
+        clearTimeout(helloTimer);
+        connection = this.handleHello(server, message);
+        if (connection === null) {
+          closeSocket(server, 4001, 'Not allowed in this room');
+        }
+        return;
+      }
+
+      if (!this.connections.has(connection)) {
+        return;
+      }
+      this.handleMessage(connection, message);
     });
+
+    const handleDisconnect = () => {
+      clearTimeout(helloTimer);
+      this.requestCounts.delete('socket:' + socketId);
+      closeSocket(server, 1000, 'Closed');
+      if (connection === null || !this.connections.has(connection)) {
+        return;
+      }
+      this.connections.delete(connection);
+      this.touch();
+      this.sendRosterToTeachers();
+    };
+    server.addEventListener('close', handleDisconnect);
+    server.addEventListener('error', handleDisconnect);
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -942,8 +826,6 @@ export class Room extends DurableObject {
       return;
     }
 
-    this.closeSilentSockets();
-
     const now = Date.now();
     const idleTime = now - this.room.lastActive;
     if (this.isTeacherConnected() || idleTime < ROOM_IDLE_MS) {
@@ -952,9 +834,10 @@ export class Room extends DurableObject {
       return;
     }
 
-    for (const socket of this.ctx.getWebSockets()) {
-      closeSocket(socket, 4004, 'Room closed');
+    for (const connection of this.getConnections()) {
+      closeSocket(connection.socket, 4004, 'Room closed');
     }
+    this.connections.clear();
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -964,9 +847,8 @@ export class Room extends DurableObject {
     this.ink = new Map();
     this.inkLayerPoints = new Map();
     this.inkPointCount = 0;
-    this.changedStrokes.clear();
+    this.pdf = null;
     await this.ctx.storage.deleteAll();
-    this.makeTables();
   }
 
   async handleCreate(request) {
@@ -1080,7 +962,7 @@ export class Room extends DurableObject {
       return sendJson(400, { error: 'That file is not a PDF' });
     }
 
-    this.savePdf(fileBytes);
+    this.pdf = fileBytes;
     this.forgetRoomInk();
     this.room.pdfVersion = this.room.pdfVersion + 1;
     this.room.pdfSize = fileBytes.length;
@@ -1107,11 +989,11 @@ export class Room extends DurableObject {
     if (!this.isInRoom(getBearerToken(request))) {
       return sendJson(401, { error: 'Join the room first' });
     }
-    if (this.room.pdfVersion === 0) {
+    if (!this.hasPdf()) {
       return sendJson(404, { error: 'No PDF uploaded yet' });
     }
 
-    return new Response(this.loadPdf(), {
+    return new Response(this.pdf, {
       headers: {
         'content-type': 'application/pdf',
         'cache-control': 'private, no-store',

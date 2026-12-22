@@ -12,6 +12,7 @@ const tiles = new Map();
 const tileForBox = new Map();
 const onScreenWatcher = new IntersectionObserver(onScreenChanged, { rootMargin: '300px' });
 let spotlightId = null;
+let previewId = null;
 let tapListener = null;
 let bigTile = null;
 let groups = null;
@@ -26,6 +27,10 @@ export function setTapListener(listener) {
 
 export function setSpotlightedStudent(studentId) {
   spotlightId = studentId;
+}
+
+export function setPreviewedStudent(studentId) {
+  previewId = studentId;
 }
 
 function makeTile(isSmall) {
@@ -341,7 +346,8 @@ export function updateGrid(container, students, teacherPage) {
     tile.pageText.textContent = describePlace(student, teacherPage);
     const isShown = student.id === spotlightId;
     tile.box.classList.toggle('tile-shown', isShown);
-    tile.box.setAttribute('aria-pressed', String(isShown));
+    tile.box.setAttribute('aria-pressed', String(student.id === previewId));
+    tile.box.classList.toggle('tile-previewed', student.id === previewId && !isShown);
     tile.box.classList.toggle('tile-offline', !student.online);
     drawTilePicture(tile, student);
   }
@@ -355,6 +361,11 @@ export function updateSpotlightView(container, student) {
   if (bigTile === null) {
     bigTile = makeTile(false);
     container.appendChild(bigTile.box);
+  }
+  const width = Math.max(container.clientWidth, BIG_PICTURE_WIDTH);
+  if (bigTile.width !== width) {
+    bigTile.width = width;
+    bigTile.drawnKey = null;
   }
   if (bigTile.studentId !== student.id) {
     bigTile.studentId = student.id;

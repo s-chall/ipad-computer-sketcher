@@ -6,6 +6,7 @@
   "routes": [{ "pattern": "pdf.sai-chall.com", "custom_domain": true }],
   "workers_dev": false,
   "vars": { "PUBLIC_URL": "https://pdf.sai-chall.com" },
+  "observability": { "enabled": false },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -14,7 +15,8 @@
     "run_worker_first": ["/", "/j/*", "/join", "/api/*", "/ws"]
   },
   "ratelimits": [
-    { "name": "CREATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
+    { "name": "CREATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LOOKUP_LIMITER", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
   ],
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]

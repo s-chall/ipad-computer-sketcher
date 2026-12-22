@@ -17,9 +17,12 @@ function notFound() {
   return Response.json({ error: 'Not found' }, { status: 404 });
 }
 
-function sendPage(request, env, fileName) {
+async function sendPage(request, env, fileName) {
   const pageUrl = new URL('/' + fileName, request.url);
-  return env.ASSETS.fetch(new Request(pageUrl, request));
+  const page = await env.ASSETS.fetch(new Request(pageUrl, request));
+  const response = new Response(page.body, page);
+  response.headers.set('cache-control', 'no-cache');
+  return response;
 }
 
 function sendToRoom(request, env, code) {
@@ -90,6 +93,14 @@ async function handleRequest(request, env) {
   const parts = pathname.split('/');
   const isRoomUrl = parts[1] === 'api' && parts[2] === 'rooms' && parts.length >= 4 && parts.length <= 5;
   if (isRoomUrl && ROOM_CODE_PATTERN.test(parts[3])) {
+    const isLookup = method === 'GET' && parts.length === 4;
+    if (isLookup) {
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      const limit = await env.LOOKUP_LIMITER.limit({ key: ip });
+      if (!limit.success) {
+        return Response.json({ error: 'Too many tries, wait a minute' }, { status: 429 });
+      }
+    }
     return sendToRoom(request, env, parts[3]);
   }
 
