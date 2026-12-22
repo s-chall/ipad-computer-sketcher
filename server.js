@@ -16,6 +16,8 @@ const MAX_TOTAL_PDF_SIZE = 5 * 1024 * 1024 * 1024;
 const MAX_UPLOADS_PER_ROOM = 20;
 const MAX_CONNECTIONS_PER_ROOM = 400;
 const MAX_MESSAGES_PER_CONNECTION = 300;
+const MAX_SPOTLIGHT_CHANGES = 10;
+const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 const UPLOADED_FILE_PATTERN = /^[A-Z2-9]{6}\.pdf(\.[0-9a-f-]+\.tmp)?$/;
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const PDFJS_DIR = path.join(__dirname, 'node_modules', 'pdfjs-dist');
@@ -87,6 +89,7 @@ function createRoom() {
     ink: new Map(),
     inkLayerPoints: new Map(),
     inkPointCount: 0,
+    spotlight: null,
   };
   rooms.set(room.code, room);
   return room;
@@ -347,13 +350,22 @@ function getRoster(room) {
       name: student.name,
       joinedAt: student.joinedAt,
       online: isStudentOnline(room, student.id),
+      position: student.position,
     });
   }
   return roster;
 }
 
+function sendText(socket, text) {
+  if (socket.bufferedAmount > MAX_WAITING_BYTES) {
+    socket.terminate();
+    return;
+  }
+  socket.send(text);
+}
+
 function sendMessage(socket, message) {
-  socket.send(JSON.stringify(message));
+  sendText(socket, JSON.stringify(message));
 }
 
 function sendToEveryone(room, message) {
@@ -391,13 +403,16 @@ function sendToStudentAndTeachers(room, sender, message) {
   }
 }
 
-function sendRosterToTeachers(room) {
-  const message = { type: 'roster', students: getRoster(room) };
+function sendToTeachers(room, message) {
   for (const connection of room.connections) {
     if (connection.role === 'teacher') {
       sendMessage(connection.socket, message);
     }
   }
+}
+
+function sendRosterToTeachers(room) {
+  sendToTeachers(room, { type: 'roster', students: getRoster(room) });
 }
 
 function handleCreateRoom(req, res) {
@@ -458,6 +473,7 @@ async function handleJoin(req, res, room) {
     id: crypto.randomUUID(),
     name: name,
     joinedAt: Date.now(),
+    position: null,
   };
   const studentToken = makeToken();
   room.students.set(studentToken, student);
@@ -508,9 +524,17 @@ async function handleUploadPdf(req, res, room) {
   room.pdfSize = fileBytes.length;
   room.lastActive = Date.now();
   room.teacherPosition = { page: 1, offset: 0 };
+  const hadSpotlight = room.spotlight !== null;
+  room.spotlight = null;
+  for (const student of room.students.values()) {
+    student.position = null;
+  }
   forgetRoomInk(room);
   sendToEveryone(room, { type: 'pdf', version: room.pdfVersion });
   sendToStudents(room, { type: 'position', position: room.teacherPosition });
+  if (hadSpotlight) {
+    sendSpotlightToEveryone(room);
+  }
 
   sendJson(res, 201, { version: room.pdfVersion, size: room.pdfSize });
 }
@@ -543,7 +567,7 @@ function handleWhoAmI(req, res, room) {
     return sendJson(res, 401, { error: 'Not in this room' });
   }
   room.lastActive = Date.now();
-  sendJson(res, 200, student);
+  sendJson(res, 200, { id: student.id, name: student.name, joinedAt: student.joinedAt });
 }
 
 async function handleRequest(req, res) {
@@ -565,6 +589,9 @@ async function handleRequest(req, res) {
   }
   if (method === 'GET' && pathname === '/ink.js') {
     return sendPublicFile(res, 'ink.js');
+  }
+  if (method === 'GET' && pathname === '/class-grid.js') {
+    return sendPublicFile(res, 'class-grid.js');
   }
   if (method === 'GET' && pathname.startsWith('/vendor/pdfjs/')) {
     return handlePdfjsFile(res, pathname);
@@ -679,6 +706,70 @@ function rejectStroke(connection, layerId, existingStroke, id) {
   sendMessage(connection.socket, { type: 'ink-full', id: id });
 }
 
+function findStudentById(room, studentId) {
+  for (const student of room.students.values()) {
+    if (student.id === studentId) {
+      return student;
+    }
+  }
+  return null;
+}
+
+function isSpotlighted(connection) {
+  const spotlight = connection.room.spotlight;
+  return spotlight !== null && connection.studentId === spotlight.studentId;
+}
+
+function getSpotlightFor(connection) {
+  const room = connection.room;
+  const spotlight = room.spotlight;
+  if (spotlight === null) {
+    return null;
+  }
+  if (connection.role === 'teacher') {
+    return { studentId: spotlight.studentId, anonymous: spotlight.anonymous };
+  }
+  if (isSpotlighted(connection)) {
+    return null;
+  }
+
+  const student = findStudentById(room, spotlight.studentId);
+  let name = null;
+  if (!spotlight.anonymous) {
+    name = student.name;
+  }
+  let ink = [];
+  if (room.ink.has(spotlight.studentId)) {
+    ink = room.ink.get(spotlight.studentId);
+  }
+  return { name: name, position: student.position, ink: ink };
+}
+
+function sendSpotlightToEveryone(room) {
+  let viewerText = null;
+  for (const connection of room.connections) {
+    const isViewer = connection.role === 'student' && room.spotlight !== null && !isSpotlighted(connection);
+    if (isViewer) {
+      if (viewerText === null) {
+        viewerText = JSON.stringify({ type: 'spotlight', spotlight: getSpotlightFor(connection) });
+      }
+      sendText(connection.socket, viewerText);
+    } else if (connection.role === 'teacher' || connection.seesSpotlight) {
+      sendMessage(connection.socket, { type: 'spotlight', spotlight: getSpotlightFor(connection) });
+    }
+    connection.seesSpotlight = isViewer;
+  }
+}
+
+function sendToSpotlightViewers(room, message) {
+  for (const connection of room.connections) {
+    const isViewer = connection.role === 'student' && connection.studentId !== room.spotlight.studentId;
+    if (isViewer) {
+      sendMessage(connection.socket, message);
+    }
+  }
+}
+
 function getLayerId(connection) {
   if (connection.role === 'teacher') {
     return 'teacher';
@@ -720,7 +811,7 @@ function handleHello(socket, message) {
     if (!student) {
       return null;
     }
-    connection = { socket: socket, room: room, role: 'student', studentId: student.id };
+    connection = { socket: socket, room: room, role: 'student', studentId: student.id, student: student };
   }
 
   if (room.connections.size >= MAX_CONNECTIONS_PER_ROOM) {
@@ -737,7 +828,9 @@ function handleHello(socket, message) {
     settings: room.settings,
     position: room.teacherPosition,
     ink: getInkFor(connection),
+    spotlight: getSpotlightFor(connection),
   });
+  connection.seesSpotlight = getSpotlightFor(connection) !== null;
   sendRosterToTeachers(room);
   return connection;
 }
@@ -795,6 +888,11 @@ function sendInkMessage(connection, message) {
     sendToEveryoneElse(connection.room, connection, message);
   } else {
     sendToStudentAndTeachers(connection.room, connection, message);
+  }
+  if (isSpotlighted(connection)) {
+    const messageForClass = Object.assign({}, message);
+    messageForClass.layer = 'spotlight';
+    sendToSpotlightViewers(connection.room, messageForClass);
   }
 }
 
@@ -895,6 +993,44 @@ function handleTeacherMessage(connection, message) {
   if (message.type === 'position' && isValidPosition(message)) {
     room.teacherPosition = { page: message.page, offset: message.offset };
     sendToStudents(room, { type: 'position', position: room.teacherPosition });
+    return;
+  }
+
+  if (message.type === 'spotlight') {
+    if (typeof message.studentId !== 'string' || typeof message.anonymous !== 'boolean') {
+      return;
+    }
+    if (findStudentById(room, message.studentId) === null) {
+      return;
+    }
+    const current = room.spotlight;
+    if (current !== null && current.studentId === message.studentId && current.anonymous === message.anonymous) {
+      return;
+    }
+    if (isRateLimited('spotlight:' + room.code, MAX_SPOTLIGHT_CHANGES, TEN_SECONDS)) {
+      return;
+    }
+    room.spotlight = { studentId: message.studentId, anonymous: message.anonymous };
+    sendSpotlightToEveryone(room);
+    return;
+  }
+
+  if (message.type === 'stop-spotlight' && room.spotlight !== null) {
+    room.spotlight = null;
+    sendSpotlightToEveryone(room);
+  }
+}
+
+function handleStudentMessage(connection, message) {
+  const room = connection.room;
+  if (message.type !== 'position' || !isForCurrentPdf(room, message) || !isValidPosition(message)) {
+    return;
+  }
+  const position = { page: message.page, offset: message.offset };
+  connection.student.position = position;
+  sendToTeachers(room, { type: 'student-position', studentId: connection.studentId, position: position });
+  if (isSpotlighted(connection)) {
+    sendToSpotlightViewers(room, { type: 'spotlight-position', position: position });
   }
 }
 
@@ -916,6 +1052,8 @@ function handleMessage(connection, message) {
   }
   if (connection.role === 'teacher') {
     handleTeacherMessage(connection, message);
+  } else {
+    handleStudentMessage(connection, message);
   }
 }
 

@@ -7,6 +7,9 @@ const RENDER_DISTANCE = '1500px';
 const RESIZE_WAIT_MS = 300;
 
 let currentLoadingTask = null;
+let currentPdfDocument = null;
+let currentPdfId = 0;
+let pictureCache = new Map();
 let currentObserver = null;
 let currentPages = [];
 let resizeTimer = null;
@@ -18,6 +21,8 @@ function closeCurrentPdf(container) {
     currentObserver = null;
   }
   currentPages = [];
+  currentPdfDocument = null;
+  pictureCache = new Map();
   if (currentLoadingTask !== null) {
     currentLoadingTask.destroy();
     currentLoadingTask = null;
@@ -136,6 +141,9 @@ export async function showPdf(container, pdfBytes) {
     currentPages.push(pageInfo);
   }
 
+  currentPdfDocument = pdfDocument;
+  currentPdfId = thisLoad;
+
   currentObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       const pageInfo = pages.get(entry.target);
@@ -154,12 +162,46 @@ export async function showPdf(container, pdfBytes) {
   return pdfDocument.numPages;
 }
 
-export function getPosition() {
+export function getPdfId() {
+  if (currentPdfDocument === null) {
+    return 0;
+  }
+  return currentPdfId;
+}
+
+async function drawPagePicture(pdfDocument, pageNumber, width) {
+  const page = await pdfDocument.getPage(pageNumber);
+  const baseViewport = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: width / baseViewport.width });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+  return canvas;
+}
+
+export function getPagePicture(pageNumber, width) {
+  if (currentPdfDocument === null) {
+    return Promise.resolve(null);
+  }
+  if (pageNumber < 1 || pageNumber > currentPdfDocument.numPages) {
+    return Promise.resolve(null);
+  }
+  const key = pageNumber + ':' + width;
+  if (!pictureCache.has(key)) {
+    const picture = drawPagePicture(currentPdfDocument, pageNumber, width).catch(() => null);
+    pictureCache.set(key, picture);
+  }
+  return pictureCache.get(key);
+}
+
+export function getPosition(screenFraction = 0) {
+  const lookAtY = window.innerHeight * screenFraction;
   for (let i = 0; i < currentPages.length; i++) {
     const box = currentPages[i].box;
     const rect = box.getBoundingClientRect();
-    if (rect.bottom > 0) {
-      let offset = -rect.top / rect.height;
+    if (rect.bottom > lookAtY) {
+      let offset = (lookAtY - rect.top) / rect.height;
       if (offset < 0) {
         offset = 0;
       }
@@ -169,16 +211,20 @@ export function getPosition() {
       return { page: i + 1, offset: Math.round(offset * 1000) / 1000 };
     }
   }
+  if (currentPages.length > 0 && screenFraction > 0) {
+    return { page: currentPages.length, offset: 1 };
+  }
   return null;
 }
 
-export function scrollToPosition(position) {
+export function scrollToPosition(position, screenFraction = 0) {
   const pageInfo = currentPages[position.page - 1];
   if (!pageInfo) {
     return;
   }
   const rect = pageInfo.box.getBoundingClientRect();
-  const top = rect.top + window.scrollY + position.offset * rect.height;
+  const pointOnPage = rect.top + window.scrollY + position.offset * rect.height;
+  const top = pointOnPage - window.innerHeight * screenFraction;
   window.scrollTo(0, top);
 }
 

@@ -12,7 +12,41 @@ let sendToServer = null;
 let strokesByPage = new Map();
 let strokeCount = 0;
 let queuedMessages = [];
+let changeListener = null;
+let drawingAllowed = true;
 const inkCanvases = new Map();
+
+export function setDrawingAllowed(allowed) {
+  drawingAllowed = allowed;
+}
+
+export function replaceLayer(layer, strokes) {
+  removeLayer(layer);
+  for (const stroke of strokes) {
+    saveStroke(layer, stroke);
+  }
+  redrawAllPages();
+  tellListener(layer);
+}
+
+export function setChangeListener(listener) {
+  changeListener = listener;
+}
+
+function tellListener(layer) {
+  if (changeListener !== null) {
+    changeListener(layer);
+  }
+}
+
+export function drawLayerOnCanvas(canvas, layer, pageNumber) {
+  const context = canvas.getContext('2d');
+  for (const stroke of getStrokes(pageNumber)) {
+    if (stroke.layer === layer) {
+      drawSegment(context, canvas, stroke, 0);
+    }
+  }
+}
 
 function canMergeIntoLastMessage(message) {
   if (queuedMessages.length === 0 || message.type !== 'stroke') {
@@ -148,6 +182,7 @@ function removeStroke(layer, id) {
       if (strokes[i].id === id && strokes[i].layer === layer) {
         strokes.splice(i, 1);
         redrawPage(pageNumber);
+        tellListener(layer);
         return;
       }
     }
@@ -165,6 +200,7 @@ function removeLayer(layer) {
     strokesByPage.set(pageNumber, keptStrokes);
   }
   redrawAllPages();
+  tellListener(layer);
 }
 
 function findMyLastStroke() {
@@ -227,6 +263,7 @@ export function loadInk(inkByLayer, pdfVersion) {
     }
   }
   redrawAllPages();
+  tellListener(null);
   sendQueuedMessages(pdfVersion);
 }
 
@@ -246,6 +283,7 @@ function addStroke(layer, stroke) {
   if (canvas !== null && isVisible(savedStroke)) {
     drawSegment(canvas.getContext('2d'), canvas, savedStroke, drawFrom);
   }
+  tellListener(layer);
 }
 
 function getStrokes(pageNumber) {
@@ -326,7 +364,7 @@ function listenForDrawing(canvas, pageNumber) {
   }
 
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'touch') {
+    if (event.pointerType === 'touch' || !drawingAllowed) {
       return;
     }
     if (event.pointerType === 'mouse' && event.button !== 0) {

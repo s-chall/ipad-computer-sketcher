@@ -16,6 +16,7 @@ function welcome(role, pdfVersion) {
     settings: { freeScroll: true },
     position: { page: 1, offset: 0 },
     ink: {},
+    spotlight: null,
   };
 }
 
@@ -407,4 +408,101 @@ test('teacher ink goes to everyone, student ink only to that student and the tea
   const newWelcome = await afterNewPdf.nextMessage();
   assert.strictEqual(newWelcome.pdfVersion, 2);
   assert.deepStrictEqual(newWelcome.ink, {});
+});
+
+test('students report their page to the teacher and nobody else', async (t) => {
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
+  const base = 'http://localhost:' + port;
+  const openSockets = [];
+  t.after(() => {
+    for (const socket of openSockets) {
+      socket.close();
+    }
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(uploadDir, { recursive: true, force: true });
+  });
+
+  async function connectAs(code, token) {
+    const connection = openSocket(port);
+    openSockets.push(connection.socket);
+    await connection.opened;
+    connection.sayHello(code, token);
+    return connection;
+  }
+
+  async function nextNonRoster(connection) {
+    while (true) {
+      const message = await connection.nextMessage();
+      if (message.type !== 'roster') {
+        return message;
+      }
+    }
+  }
+
+  async function nextRoster(connection) {
+    while (true) {
+      const message = await connection.nextMessage();
+      if (message.type === 'roster') {
+        return message;
+      }
+    }
+  }
+
+  function joinAs(code, name) {
+    return fetch(base + '/api/rooms/' + code + '/join', {
+      method: 'POST',
+      body: JSON.stringify({ name: name }),
+    }).then((response) => response.json());
+  }
+
+  function uploadPdf(room) {
+    return fetch(base + '/api/rooms/' + room.code + '/pdf', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + room.teacherToken },
+      body: Buffer.from('%PDF-1.7\nhello class'),
+    });
+  }
+
+  function send(connection, message) {
+    connection.socket.send(JSON.stringify(message));
+  }
+
+  const room = await (await fetch(base + '/api/rooms', { method: 'POST' })).json();
+  const ada = await joinAs(room.code, 'Ada');
+  const bob = await joinAs(room.code, 'Bob');
+  await uploadPdf(room);
+
+  const teacher = await connectAs(room.code, room.teacherToken);
+  await teacher.nextMessage();
+  const firstRoster = await nextRoster(teacher);
+  assert.strictEqual(firstRoster.students[0].position, null);
+  const adaTablet = await connectAs(room.code, ada.studentToken);
+  await adaTablet.nextMessage();
+  const bobTablet = await connectAs(room.code, bob.studentToken);
+  await bobTablet.nextMessage();
+
+  send(adaTablet, { type: 'position', pdfVersion: 2, page: 2, offset: 0 });
+  send(adaTablet, { type: 'position', pdfVersion: 1, page: 0, offset: 0 });
+  send(adaTablet, { type: 'position', pdfVersion: 1, page: 2, offset: 7 });
+  send(adaTablet, { type: 'position', pdfVersion: 1, page: 3, offset: 0.5 });
+  const adaPosition = { type: 'student-position', studentId: ada.id, position: { page: 3, offset: 0.5 } };
+  assert.deepStrictEqual(await nextNonRoster(teacher), adaPosition);
+
+  send(teacher, { type: 'stroke', pdfVersion: 1, stroke: { id: 'after', page: 1, points: [0.1, 0.1] } });
+  assert.strictEqual((await bobTablet.nextMessage()).type, 'stroke');
+  assert.strictEqual((await adaTablet.nextMessage()).type, 'stroke');
+
+  const teacherAgain = await connectAs(room.code, room.teacherToken);
+  await teacherAgain.nextMessage();
+  const laterRoster = await nextRoster(teacherAgain);
+  assert.deepStrictEqual(laterRoster.students[0].position, { page: 3, offset: 0.5 });
+  assert.strictEqual(laterRoster.students[1].position, null);
+
+  await uploadPdf(room);
+  const teacherAfterPdf = await connectAs(room.code, room.teacherToken);
+  await teacherAfterPdf.nextMessage();
+  const rosterAfterPdf = await nextRoster(teacherAfterPdf);
+  assert.strictEqual(rosterAfterPdf.students[0].position, null);
 });

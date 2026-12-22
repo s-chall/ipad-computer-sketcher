@@ -19,6 +19,9 @@
     </p>
     <p id="pdf-status">No PDF yet</p>
     <div style="position: sticky; top: 0; z-index: 1; background: white; padding: 4px 0">
+      <label><input type="radio" name="view" id="document-view-radio" checked> Document</label>
+      <label><input type="radio" name="view" id="grid-view-radio"> Class grid</label>
+      |
       <button type="button" id="undo-button">Undo</button>
       <button type="button" id="clear-button">Clear my ink</button>
       <label>
@@ -28,12 +31,20 @@
         </select>
       </label>
       <span id="ink-message"></span>
+      <br>
+      <span id="spotlight-status">No spotlight. Tap a student in the class grid to spotlight their work.</span>
+      <label><input type="checkbox" id="show-name-checkbox"> Show the student's name</label>
+      <button type="button" id="stop-spotlight-button" disabled>Stop spotlight</button>
     </div>
     <p>
       <label><input type="checkbox" id="free-scroll-checkbox" checked> Let students scroll freely</label>
     </p>
     <h2>Students (<span id="student-count">0</span>) <small id="live-status"></small></h2>
     <ol id="student-list"></ol>
+    <div id="grid-view" hidden>
+      <div id="spotlight-view" hidden style="margin-bottom: 16px"></div>
+      <div id="class-grid"></div>
+    </div>
     <div id="pdf-pages" style="max-width: 900px"></div>
   </div>
 
@@ -62,6 +73,17 @@
     const clearButton = document.getElementById('clear-button');
     const studentSelect = document.getElementById('student-select');
     const inkMessage = document.getElementById('ink-message');
+    const documentViewRadio = document.getElementById('document-view-radio');
+    const gridViewRadio = document.getElementById('grid-view-radio');
+    const gridView = document.getElementById('grid-view');
+    const classGrid = document.getElementById('class-grid');
+    const spotlightStatus = document.getElementById('spotlight-status');
+    const showNameCheckbox = document.getElementById('show-name-checkbox');
+    const stopSpotlightButton = document.getElementById('stop-spotlight-button');
+    const spotlightView = document.getElementById('spotlight-view');
+    const gridReady = import('/class-grid.js');
+    let spotlight = null;
+    let documentPosition = null;
 
     const POSITION_SEND_EVERY_MS = 150;
     let currentSocket = null;
@@ -99,6 +121,7 @@
 
     inkReady.then((ink) => {
       ink.setUp('teacher', ['teacher'], sendInk);
+      ink.setChangeListener(onInkChanged);
     });
 
     undoButton.addEventListener('click', async () => {
@@ -139,6 +162,8 @@
         if (pageCount !== undefined) {
           shownPdfVersion = downloadedVersion;
           pdfStatus.textContent = 'PDF version ' + downloadedVersion + ', ' + pageCount + ' pages';
+          documentPosition = null;
+          refreshGrid();
         }
       } catch (error) {
         pdfStatus.textContent = 'Could not open this PDF. It may be damaged or password-protected. Try exporting it again and uploading the new copy.';
@@ -170,19 +195,147 @@
       }
     });
 
-    function showStudents(students) {
-      fillStudentSelect(students);
-      studentCount.textContent = students.length;
-      studentList.innerHTML = '';
-      for (const student of students) {
-        const item = document.createElement('li');
-        if (student.online) {
-          item.textContent = student.name + ' (online)';
-        } else {
-          item.textContent = student.name + ' (offline)';
+    let currentStudents = [];
+
+    function describeStudent(student) {
+      let text = student.name;
+      if (student.online) {
+        text = text + ' (online';
+      } else {
+        text = text + ' (offline';
+      }
+      if (student.position !== null) {
+        text = text + ', page ' + student.position.page;
+      }
+      return text + ')';
+    }
+
+    async function refreshGrid() {
+      if (gridView.hidden) {
+        return;
+      }
+      const grid = await gridReady;
+      grid.updateGrid(classGrid, currentStudents);
+      grid.updateSpotlightView(spotlightView, findSpotlightedStudent());
+      grid.inkChanged(null);
+    }
+
+    function findSpotlightedStudent() {
+      if (spotlight === null) {
+        return null;
+      }
+      for (const student of currentStudents) {
+        if (student.id === spotlight.studentId) {
+          return student;
         }
+      }
+      return null;
+    }
+
+    function showSpotlightControls() {
+      const student = findSpotlightedStudent();
+      if (spotlight === null || student === null) {
+        spotlightStatus.textContent = 'No spotlight. Tap a student in the class grid to spotlight their work.';
+        stopSpotlightButton.disabled = true;
+      } else {
+        let shownAs = "\"A student's work\"";
+        if (!spotlight.anonymous) {
+          shownAs = 'their name';
+        }
+        spotlightStatus.textContent = 'Spotlight on ' + student.name + ' (the class sees ' + shownAs + ').';
+        stopSpotlightButton.disabled = false;
+        showNameCheckbox.checked = !spotlight.anonymous;
+      }
+    }
+
+    async function applySpotlight(newSpotlight) {
+      spotlight = newSpotlight;
+      const grid = await gridReady;
+      if (spotlight === null) {
+        grid.setSpotlightedStudent(null);
+      } else {
+        grid.setSpotlightedStudent(spotlight.studentId);
+      }
+      showSpotlightControls();
+      refreshGrid();
+    }
+
+    function spotlightStudent(studentId) {
+      sendToServer({ type: 'spotlight', studentId: studentId, anonymous: !showNameCheckbox.checked });
+    }
+
+    gridReady.then((grid) => grid.setTapListener(spotlightStudent));
+
+    showNameCheckbox.addEventListener('change', () => {
+      if (spotlight !== null) {
+        spotlightStudent(spotlight.studentId);
+      }
+    });
+
+    stopSpotlightButton.addEventListener('click', () => {
+      sendToServer({ type: 'stop-spotlight' });
+    });
+
+    async function onInkChanged(layer) {
+      if (gridView.hidden) {
+        return;
+      }
+      const grid = await gridReady;
+      grid.inkChanged(layer);
+    }
+
+    async function showDocumentView() {
+      gridView.hidden = true;
+      pdfPages.hidden = false;
+      if (documentPosition !== null) {
+        const viewer = await import('/pdf-viewer.js');
+        viewer.scrollToPosition(documentPosition);
+      }
+    }
+
+    async function showGridView() {
+      const viewer = await import('/pdf-viewer.js');
+      documentPosition = viewer.getPosition();
+      pdfPages.hidden = true;
+      gridView.hidden = false;
+      refreshGrid();
+    }
+
+    documentViewRadio.addEventListener('change', showDocumentView);
+    gridViewRadio.addEventListener('change', showGridView);
+
+    function showStudentList() {
+      refreshGrid();
+      showSpotlightControls();
+      studentCount.textContent = currentStudents.length;
+      studentList.innerHTML = '';
+      for (const student of currentStudents) {
+        const item = document.createElement('li');
+        item.textContent = describeStudent(student);
         studentList.appendChild(item);
       }
+    }
+
+    function showStudents(students) {
+      currentStudents = students;
+      fillStudentSelect(students);
+      showStudentList();
+    }
+
+    function updateStudentPosition(studentId, position) {
+      for (const student of currentStudents) {
+        if (student.id === studentId) {
+          student.position = position;
+        }
+      }
+      showStudentList();
+    }
+
+    function forgetStudentPositions() {
+      for (const student of currentStudents) {
+        student.position = null;
+      }
+      showStudentList();
     }
 
     function getSocketUrl() {
@@ -209,13 +362,18 @@
           liveStatus.textContent = '● live';
           freeScrollCheckbox.checked = message.settings.freeScroll;
           lastSentPosition = null;
+          applySpotlight(message.spotlight);
           loadPdf(message.pdfVersion);
+        }
+        if (message.type === 'spotlight') {
+          applySpotlight(message.spotlight);
         }
         if (message.type === 'settings') {
           freeScrollCheckbox.checked = message.settings.freeScroll;
         }
         if (message.type === 'pdf') {
           inkMessage.textContent = '';
+          forgetStudentPositions();
           ink.loadInk({}, message.version);
           loadPdf(message.version);
         }
@@ -228,6 +386,9 @@
         }
         if (message.type === 'roster') {
           showStudents(message.students);
+        }
+        if (message.type === 'student-position') {
+          updateStudentPosition(message.studentId, message.position);
         }
       });
 

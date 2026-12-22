@@ -21,6 +21,10 @@ test('serves the viewer and PDF.js files, nothing else', async (t) => {
   assert.strictEqual(ink.status, 200);
   assert.strictEqual(ink.headers.get('content-type'), 'text/javascript');
 
+  const grid = await get('/class-grid.js');
+  assert.strictEqual(grid.status, 200);
+  assert.strictEqual(grid.headers.get('content-type'), 'text/javascript');
+
   const pdfjs = await get('/vendor/pdfjs/build/pdf.mjs');
   assert.strictEqual(pdfjs.status, 200);
   assert.strictEqual(pdfjs.headers.get('content-type'), 'text/javascript');
